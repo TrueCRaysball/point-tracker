@@ -8,6 +8,25 @@
 
 export const NOTES = [
   {
+    version: "2.4.0",
+    features: [
+      {
+        icon: "calendar-plus", color: "blue", title: "A Guided New Leave",
+        text: "Reporting a new leave now walks you through it one step at a time: what kind of leave it is, when it starts, a few optional details, where it stands, and a final review before it's added.",
+      },
+      {
+        icon: "circle-slash", color: "green", title: "Nullify a Point",
+        text: "If a point is taken off but the call-in still stands, edit the entry and turn on Nullify point (with an optional reason). The call-in stays on your record and still counts as an occurrence, but its point no longer counts toward any window or reprimand. Turn it off to bring the point back.",
+      },
+    ],
+    also: [
+      "The termination warning only appears as a banner at your final warning; before that, hover over (or tap) the ⓘ beside the reprimand count to see it.",
+      "The reprimand count on Home grows to fill its card, with the label and icon scaling alongside it.",
+      "On the phone, Home now shows the same reprimand card as the computer: the countdown ring beside days completed, total points and days since your last call-in, then the count and markers.",
+      "Fixed a stray dot on empty progress rings.",
+    ],
+  },
+  {
     version: "2.3.0",
     features: [
       {

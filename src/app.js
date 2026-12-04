@@ -1021,13 +1021,17 @@ function detailsText(e, ev) {
   } else if (x.basePoints === 0 && e.pointsOverride == null && e.type !== "other") {
     parts.push("Breaks sick occurrence");
   }
-  if (e.pointsOverride != null && e.pointsOverride !== x.basePoints) parts.push(`Override (rules: ${E.fmtPts(x.basePoints)})`);
+  if (e.nullified) parts.push(`Point nullified${e.nullifiedReason ? `: ${e.nullifiedReason}` : ""}`);
+  else if (e.pointsOverride != null && e.pointsOverride !== x.basePoints) parts.push(`Override (rules: ${E.fmtPts(x.basePoints)})`);
   const rid = ev.neutralizedBy.get(e.id);
   const rep = rid && data.reprimands.find((r) => r.id === rid);
   if (rep) parts.push(`Used in reprimand ${Day.short(Day.parse(rep.signedDate))}`);
   if (Day.parse(e.date) > ev.asOf) parts.push("After viewed date");
   return parts.length ? parts.join(" · ") : "—";
 }
+
+/** A nullified entry's points cell: what the rules gave it, struck through. */
+const nullifiedPts = (e, x) => `<s class="nullified" title="Point nullified${e.nullifiedReason ? `: ${esc(e.nullifiedReason)}` : ""}">${E.fmtPts(x?.basePoints || 0)}</s>`;
 
 // ---------- Main render ----------
 
@@ -1192,7 +1196,7 @@ function footer() {
 let ringSeq = 0;
 /** A progress ring. The arc runs from a light tint into the card's color (--c), with a soft glow (CSS). */
 function ring(fraction) {
-  const r = 50.5, c = 2 * Math.PI * r, f = Math.max(0.001, Math.min(1, fraction)), id = `ring-grad-${++ringSeq}`;
+  const r = 50.5, c = 2 * Math.PI * r, f = Math.min(1, fraction), id = `ring-grad-${++ringSeq}`;
   return `<svg viewBox="0 0 112 112">
     <defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="112" y1="0" x2="0" y2="112">
       <stop offset="0" style="stop-color:color-mix(in srgb, var(--c) 45%, white)"/>
@@ -1200,8 +1204,8 @@ function ring(fraction) {
       <stop offset="1" style="stop-color:color-mix(in srgb, var(--c) 80%, black)"/>
     </linearGradient></defs>
     <circle cx="56" cy="56" r="${r}" fill="none" stroke="rgba(var(--ink),0.12)" stroke-width="11"/>
-    <circle class="ring-arc" cx="56" cy="56" r="${r}" fill="none" stroke="url(#${id})" stroke-width="11" stroke-linecap="round"
-      stroke-dasharray="${c * f} ${c}"/></svg>`;
+    ${fraction > 0 ? `<circle class="ring-arc" cx="56" cy="56" r="${r}" fill="none" stroke="url(#${id})" stroke-width="11" stroke-linecap="round"
+      stroke-dasharray="${c * f} ${c}"/>` : ""}</svg>`;
 }
 
 function workPoints(ev, { compact = false } = {}) {
@@ -1328,6 +1332,22 @@ function reprimandsPage(ev) {
 }
 
 /**
+ * The termination warning. One away from the limit (the final warning) or at it, it is a red banner;
+ * before that it is only an info icon beside the count, with the same words in a tooltip on hover
+ * (or tap, on the phone).
+ */
+function repWarn(ev) {
+  const limit = ev.settings.terminationAt, count = ev.activeCount;
+  const [head, sub] = count >= limit
+    ? [`Termination threshold reached.`, `${count} reprimands are in effect.`]
+    : [`Termination at ${limit} reprimands.`, count === limit - 1 ? "The next reprimand ends employment." : `${limit - 1 - count} more before the final warning.`];
+  if (count >= limit - 1) return { tip: "", banner: `<div class="rep-warn danger">${icon("triangle-alert")}
+      <div><b class="red">${head}</b><div class="red" style="opacity:.85">${sub}</div></div></div>` };
+  return { banner: "", tip: `<button type="button" class="info-tip" aria-label="${esc(head + " " + sub)}">${icon("info")}
+      <span class="it-pop" role="tooltip"><b>${head}</b><span>${sub}</span></span></button>` };
+}
+
+/**
  * Desktop Home: reprimands and a few headline numbers in one card, with nothing repeated elsewhere on Home:
  * a ring counting down to when the current reprimands expire, three stat tiles (days completed of that
  * period, total points in the longest window, days since the last call-in), then how many reprimands are
@@ -1335,9 +1355,7 @@ function reprimandsPage(ev) {
  */
 function reprimandHero(ev) {
   const limit = ev.settings.terminationAt, count = ev.activeCount, danger = count >= limit - 1, g = ev.activeGroup;
-  const msg = count >= limit
-    ? [`Termination threshold reached.`, `${count} reprimands are in effect.`]
-    : [`Termination at ${limit} reprimands.`, count === limit - 1 ? "The next reprimand ends employment." : `${limit - 1 - count} more before the final warning.`];
+  const warn = repWarn(ev);
   const tile = statTile;
 
   // 1. The current reprimand period.
@@ -1378,51 +1396,9 @@ function reprimandHero(ev) {
   <div class="panel rep-hero ${danger ? "c-red" : "c-blue"}">
     <div class="rh-top">${ringPart}<div class="rh-tiles">${periodTile}${ptsTile}${callTile}</div></div>
     <div class="rh-count">${countIcon}
-      <span class="num"><span class="${danger ? "red" : ""}">${count}</span> / ${limit}</span><span class="rh-label">Reprimands in effect</span>
+      <span class="num"><span class="${danger ? "red" : ""}">${count}</span> / ${limit}</span><span class="rh-label"><span>Reprimands</span> <span class="rh-l2">in effect${warn.tip}</span></span>
       <span class="spacer"></span><div class="dots">${Array.from({ length: limit }, (_, i) => `<div class="dot ${i < count ? "on" : ""}"></div>`).join("")}</div></div>
-    <div class="rep-warn ${danger ? "danger" : ""}">${icon(danger ? "triangle-alert" : "info")}
-      <div><b class="${danger ? "red" : ""}">${msg[0]}</b><div class="${danger ? "red" : "muted"}" style="opacity:.85">${msg[1]}</div></div></div>
-  </div>`;
-}
-
-function reprimandCount(ev) {
-  const limit = ev.settings.terminationAt, count = ev.activeCount, danger = count >= limit - 1;
-  const msg = count >= limit
-    ? [`Termination threshold reached.`, `${count} reprimands are in effect.`]
-    : [`Termination at ${limit} reprimands.`, count === limit - 1 ? "The next reprimand ends employment." : `${limit - 1 - count} more before the final warning.`];
-  return `
-  <div class="panel" style="padding:12px">
-    <div class="panel-title" style="margin-bottom:12px"><span class="pi ${danger ? "red" : "blue"}">${icon("triangle-alert")}</span> Attendance Reprimands</div>
-    <div class="rep-inner ${danger ? "c-red" : "c-blue"}">
-      <div style="display:flex;align-items:center">
-        <div><div class="num" style="font-size:44px;line-height:1"><span class="${danger ? "red" : ""}">${count}</span><span style="font-size:36px"> / ${limit}</span></div>
-          <div style="font-weight:600;margin-top:4px">Attendance Reprimands</div></div>
-        <span class="spacer"></span>
-        <div class="dots">${Array.from({ length: limit }, (_, i) => `<div class="dot ${i < count ? "on" : ""}"></div>`).join("")}</div>
-      </div>
-      <div class="rep-warn">${icon(danger ? "triangle-alert" : "info")}
-        <div><b class="${danger ? "red" : ""}">${msg[0]}</b><div class="${danger ? "red" : "muted"}" style="opacity:.85">${msg[1]}</div></div></div>
-    </div>
-  </div>`;
-}
-
-function reprimandExpire(ev) {
-  const g = ev.activeGroup;
-  let body = `<div class="muted" style="font-size:22px;font-weight:700">No reprimands in effect</div>`;
-  if (g) {
-    const left = g.expires - ev.asOf, total = Math.max(1, g.expires - g.latestSigned);
-    const dayN = Math.min(total, ev.asOf - g.latestSigned + 1);
-    body = `
-      <div><span class="num" style="font-size:38px">${left}</span> <span class="num" style="font-size:30px">days</span> <span class="muted" style="font-size:22px">left</span></div>
-      <div>${Day.short(g.expires)}: ${g.reprimands.length > 1 ? "all current reprimands expire together." : "current reprimand expires."}</div>
-      <div class="bar"><div style="width:${(dayN / total) * 100}%"></div></div>
-      <div style="display:flex" class="muted"><span>Day ${dayN} of ${total}</span><span class="spacer"></span><span>${Math.round((left / total) * 100)}% remaining</span></div>`;
-  }
-  return `
-  <div class="panel" style="flex:1;display:flex;flex-direction:column;gap:12px">
-    <div class="panel-title"><span class="pi blue">${icon("hourglass")}</span> Reprimands Expire<span class="spacer"></span>
-      ${g ? `<button class="btn-subtle small" data-action="expire-details">${icon("file-text")} View Details</button>` : ""}</div>
-    ${body}
+    ${warn.banner}
   </div>`;
 }
 
@@ -1798,6 +1774,116 @@ function openLeaveDetails(leave, isNew = false) {
     </div>`, true);
 }
 
+// ----- New-leave wizard: one question per step, with a review before anything is saved -----
+
+/** What each leave type is, in a line, with its icon and color for the wizard's cards. */
+const LEAVE_TYPE_INFO = {
+  "Personal Medical Leave": ["stethoscope", "red", "Time off for your own illness or injury."],
+  "FMLA": ["shield-plus", "teal", "Job-protected leave under the Family and Medical Leave Act."],
+  "Workers' Comp": ["hard-hat", "amber", "An injury or illness that happened at work."],
+  "Short-Term Disability": ["hospital", "purple", "Paid time off while you can't work for a while."],
+  "Personal Leave of Absence": ["user-round", "blue", "Time away for personal reasons."],
+  "Parental Leave": ["baby", "teal", "Birth, adoption or a foster placement."],
+  "Bereavement": ["flower-2", "purple", "After the loss of someone close to you."],
+  "Military Leave": ["shield", "green", "Service, drills or training."],
+  "Jury Duty": ["scale", "amber", "Called to serve on a jury."],
+  "Other": ["calendar-off", "orange", "Anything else. You'll get every field."],
+};
+const LEAVE_STATUS_INFO = {
+  Pending: ["hourglass", "amber", "You've asked for it or started the paperwork and are waiting to hear back."],
+  Approved: ["circle-check", "green", "It's been approved."],
+  Active: ["activity", "blue", "You're on it now."],
+  Denied: ["circle-x", "red", "It was turned down."],
+  Closed: ["archive", "gray", "It's over and wrapped up."],
+};
+const LW_STEPS = ["Type", "Dates", "Details", "Status", "Review"];
+
+function openLeaveWizard() {
+  overlay = { kind: "leaveWizard", draft: { ...newLeaveDraft(), leaveType: "", status: "" }, step: 0, isNew: true };
+  renderLeaveWizard();
+}
+
+/** Whether a step has what it needs to move on (and so whether later steps can be jumped to). */
+function lwStepDone(l, i) {
+  if (i === 0) return !!l.leaveType;
+  if (i === 1) return !!l.startDate;
+  if (i === 3) return !!l.status;
+  return true;
+}
+
+function renderLeaveWizard() {
+  const { draft: l, step } = overlay, medical = isMedicalLeave(l);
+  const card = (action, value, [ic, color, text], label, on) => `
+    <button class="lw-choice c-${color} ${on ? "on" : ""}" data-action="${action}" data-value="${esc(value)}">
+      <span class="st-icon">${icon(ic)}</span><span class="lw-ct"><b>${esc(label)}</b><span>${text}</span></span>
+      ${on ? `<span class="lw-tick">${icon("check")}</span>` : ""}</button>`;
+  const typeCards = (list) => list.map((t) => card("lw-type", t, LEAVE_TYPE_INFO[t], t, l.leaveType === t)).join("");
+  let body;
+  if (step === 0) body = `
+    <p class="lw-lead">What kind of leave is it? Pick the closest one. You can change it later.</p>
+    <h3 class="lw-h">Medical</h3><div class="lw-grid">${typeCards(MEDICAL_LEAVE_TYPES)}</div>
+    <h3 class="lw-h">Other leaves</h3><div class="lw-grid">${typeCards(Object.keys(OTHER_LEAVE_TYPES))}</div>`;
+  else if (step === 1) body = `
+    <p class="lw-lead">When does it start? Only the start date is needed now.</p>
+    <div class="group">
+      <div class="field"><span>Start date<br><small class="muted">${medical ? "Your first call-in for this leave" : "Your first day of leave"}</small></span><input type="date" data-ld="startDate" value="${esc(l.startDate)}"></div>
+      ${medical ? `<div class="field"><span>Trigger date<br><small class="muted">The first day your points are protected</small></span><input type="date" data-ld="triggerDate" value="${esc(l.triggerDate)}"></div>` : ""}
+      <div class="field"><span>Expected return<br><small class="muted">Optional. Leave it empty if you don't know yet</small></span><input type="date" data-ld="expectedReturn" value="${esc(l.expectedReturn ?? "")}"></div>
+    </div>
+    ${medical ? `<div class="note">${icon("info")}<span>Usually the trigger date is the call-in that went past ${data.settings.maxSickString} in a row. If you're not sure, leave it the same as the start date.</span></div>` : ""}
+    <div class="note">${icon("briefcase")}<span>When you're back, use <b>Return to Work</b> on the leave's page to end it.</span></div>`;
+  else if (step === 2) body = `
+    <p class="lw-lead">A few details, all optional. They help you keep track and find things later.</p>
+    ${medical ? `<h3 class="lw-h">What is it for?</h3>
+      <div class="lw-chips">${Object.entries(LEAVE_CATEGORIES).map(([k, [label, ic, color]]) =>
+        `<button class="lw-chip c-${color} ${l.category === k ? "on" : ""}" data-action="lw-cat" data-value="${k}">${icon(ic)} ${label}</button>`).join("")}</div>` : ""}
+    <div class="group">
+      <div class="field"><span>${medical ? "Reason / Diagnosis" : "Reason"}</span><input data-ld="diagnosis" value="${esc(l.diagnosis)}" placeholder="${medical ? "e.g. Back injury (sciatica)" : "Optional"}"></div>
+      ${medical ? `<div class="field"><span>Care provider</span><input data-ld="provider" value="${esc(l.provider)}" placeholder="e.g. Orlando Health – Dr. Michaels"></div>` : ""}
+      <div class="field"><span>Claim / Case number</span><input data-ld="caseNumber" value="${esc(l.caseNumber)}" placeholder="From HR or claims"></div>
+    </div>`;
+  else if (step === 3) body = `
+    <p class="lw-lead">Where does it stand right now? You can update this as it moves along.</p>
+    <div class="lw-grid one">${LEAVE_STATUSES.map((st) => card("lw-status", st, LEAVE_STATUS_INFO[st] ?? ["circle", "gray", ""], st, l.status === st)).join("")}</div>`;
+  else {
+    const edit = (i) => `<button class="btn-subtle small" data-action="lw-go" data-step="${i}">Edit</button>`;
+    const row = (label, value, i) => `<div class="lw-row"><span class="muted">${label}</span><span>${value || `<span class="muted">—</span>`}</span>${edit(i)}</div>`;
+    const date = (d) => (d ? Day.long(Day.parse(d)) : "");
+    body = `
+    <p class="lw-lead">Check that everything looks right, then add the leave.</p>
+    <div class="lw-review">
+      ${row("Type", esc(l.leaveType), 0)}
+      ${row("Start date", date(l.startDate), 1)}
+      ${medical ? row("Trigger date", date(l.triggerDate || l.startDate), 1) : ""}
+      ${row("Expected return", date(l.expectedReturn), 1)}
+      ${medical ? row("Category", LEAVE_CATEGORIES[l.category]?.[0], 2) : ""}
+      ${row(medical ? "Reason / Diagnosis" : "Reason", esc(l.diagnosis), 2)}
+      ${medical ? row("Care provider", esc(l.provider), 2) : ""}
+      ${row("Claim / Case number", esc(l.caseNumber), 2)}
+      ${row("Status", esc(l.status), 3)}
+    </div>
+    <div class="note">${icon("sparkles")}<span>After it's added, you can attach doctor's notes and HR forms, set reminders for appointments, and keep notes on the leave's page.</span></div>`;
+  }
+  const last = step === LW_STEPS.length - 1, canNext = lwStepDone(l, step);
+  showDialog(`
+    <div class="form lw">
+      <h2>Report a New Leave</h2>
+      <div class="lw-steps">${LW_STEPS.map((name, i) => {
+        const reachable = i <= step || LW_STEPS.slice(0, i).every((_, j) => lwStepDone(l, j));
+        return `<button class="lw-step ${i === step ? "on" : i < step ? "done" : ""}" ${reachable && i !== step ? `data-action="lw-go" data-step="${i}"` : "disabled"}>
+          <span class="lw-bar"></span><span class="lw-name">${i + 1}. ${name}</span></button>`;
+      }).join("")}</div>
+      ${body}
+    </div>
+    <div class="dialog-actions">
+      ${step > 0 ? `<button class="btn-subtle" data-action="lw-go" data-step="${step - 1}">${icon("chevron-left")} Back</button>` : `<button class="btn-subtle" data-action="close">Cancel</button>`}
+      <span class="spacer"></span>
+      ${last ? `<button class="btn-primary" data-action="ld-save">${icon("plus")} Add Leave</button>`
+        : `<button class="btn-primary" data-action="lw-go" data-step="${step + 1}" ${canNext ? "" : "disabled"}>Next ${icon("chevron-right")}</button>`}
+    </div>`, true);
+  document.querySelector("#overlay .dialog")?.scrollTo(0, 0);
+}
+
 function openLeaveNotes(leave) {
   overlay = { kind: "leaveNotes", leaveId: leave.id };
   showDialog(`
@@ -1956,7 +2042,7 @@ function entryRow(e, ev) {
   <div class="trow ${d > ev.asOf ? "future" : ""}" data-row="entry" data-id="${e.id}">
     <div class="cell" style="width:${w.date}px">${Day.short(d)}</div>
     <div class="cell typecell" style="width:${w.type}px">${icon(TYPE_ICON[e.type])}<span class="cell">${esc(E.displayType(e))}</span>${e.note ? `<span class="muted" title="Has a note">${icon("notepad-text")}</span>` : ""}</div>
-    <div class="cell center tnum ${used ? "muted" : ""}" style="width:${w.points}px;${used ? "text-decoration:line-through" : ""}">${p === 0 ? "–" : E.fmtPts(p)}</div>
+    <div class="cell center tnum ${used || e.nullified ? "muted" : ""}" style="width:${w.points}px;${used ? "text-decoration:line-through" : ""}">${e.nullified ? nullifiedPts(e, x) : p === 0 ? "–" : E.fmtPts(p)}</div>
     <div class="cell center tnum ${x?.stringNumber ? "" : "muted"}" style="width:${w.occ}px">${x?.stringNumber ?? "—"}</div>
     <div class="cell ${x?.medicalLeave ? "red" : "muted"}" style="width:${w.details}px" title="${esc(details)}">${esc(details)}</div>
     <div class="cell chips" style="width:${w.window}px">${chips}</div>
@@ -2180,8 +2266,7 @@ function mOverview(ev) {
     <div class="m-cards" id="m-cards">${ev.windows.map((w) => windowCard(w, ev.asOf)).join("")}</div>
     <div class="m-dots">${ev.windows.map((_, i) => `<span class="${i === idx ? "on" : ""}"></span>`).join("")}</div>
     ${banners(ev)}
-    ${reprimandCount(ev)}
-    ${reprimandExpire(ev)}
+    ${reprimandHero(ev)}
     ${mLeaveCard(ev)}
     <div class="m-disclaimer">${disclaimerHTML()}</div>`;
 }
@@ -2239,7 +2324,7 @@ function mEntryCard(e, ev) {
   return `
     <button class="m-row ${d > ev.asOf ? "future" : ""}" data-row="entry" data-id="${e.id}">
       <div class="m-row-top"><span class="m-type">${icon(TYPE_ICON[e.type])} ${esc(E.displayType(e))}</span><span class="spacer"></span>
-        <span class="m-pts ${used ? "used" : ""} ${p > 0 ? "" : "zero"}">${p > 0 ? pts(p) : "No point"}</span></div>
+        <span class="m-pts ${used ? "used" : ""} ${p > 0 ? "" : "zero"}">${e.nullified ? `Nullified ${nullifiedPts(e, x)}` : p > 0 ? pts(p) : "No point"}</span></div>
       <div class="m-row-sub">${Day.long(d)}${x?.stringNumber ? ` · Occurrence ${x.stringNumber}` : ""}</div>
       ${details !== "—" ? `<div class="m-row-sub ${x?.medicalLeave ? "red" : ""}">${esc(details)}</div>` : ""}
       ${chips ? `<div class="chips">${chips}</div>` : ""}
@@ -2460,7 +2545,9 @@ function entryInfo(e) {
   const longest = E.sortedRules(ev.settings).at(-1)?.days ?? 365;
   let html = `<div style="display:flex;gap:10px;align-items:center;margin-bottom:10px"><span style="font-size:20px">${icon(TYPE_ICON[e.type])}</span>
     <div><b class="head">${esc(E.displayType(e))}</b><div class="muted">${Day.long(Day.parse(e.date))}</div></div></div>`;
-  html += line("Points", e.pointsOverride != null && e.pointsOverride !== x?.basePoints ? `${E.fmtPts(p)} (override; rules say ${E.fmtPts(x?.basePoints ?? 0)})` : E.fmtPts(p));
+  html += line("Points", e.nullified ? `0 (nullified; rules say ${E.fmtPts(x?.basePoints ?? 0)})`
+    : e.pointsOverride != null && e.pointsOverride !== x?.basePoints ? `${E.fmtPts(p)} (override; rules say ${E.fmtPts(x?.basePoints ?? 0)})` : E.fmtPts(p));
+  if (e.nullified && e.nullifiedReason) html += line("Nullified because", esc(e.nullifiedReason));
   if (x?.stringNumber) html += line("Occurrence", `${x.stringNumber} in ${longest} days`);
   if (x?.stringPosition) html += line("Call-in", `${x.stringPosition} of ${ev.settings.maxSickString} in this occurrence`, x.medicalLeave ? "red" : "");
   if (x?.medicalLeave) {
@@ -2544,8 +2631,12 @@ function renderEntryEditor() {
           ${preview.medicalLeave ? `<div class="field red">This is past ${s.maxSickString} call-ins in a row, so it triggers medical leave.</div>` : ""}` : ""}
         ${e.type === "callPersonal" && preview.stringNumber ? `<div class="field"><span>Occurrence</span><span>${preview.stringNumber} in ${longest} days</span></div>` : ""}
         <div class="field"><span>Points by the rules</span><span>${E.fmtPts(preview.basePoints ?? 0)}</span></div>
+        ${E.HIDDEN_TYPES.has(e.type) ? "" : `<div class="field"><span>Nullify point</span><input type="checkbox" data-bind="nullified" ${e.nullified ? "checked" : ""}></div>`}
+        ${e.nullified ? `
+          <div class="field"><span>Reason (optional)</span><input data-bind="nullifiedReason" value="${esc(e.nullifiedReason)}" placeholder="e.g. Excused by manager"></div>
+          <div class="note" style="padding-top:8px">The call-in stays on your record (and still counts as an occurrence), but its point no longer counts toward any window or reprimand.</div>` : `
         <div class="field"><span>Override points</span><input type="checkbox" data-bind="override" ${e.pointsOverride != null ? "checked" : ""}></div>
-        ${e.pointsOverride != null ? `<div class="field"><span>Points (override)</span><input type="number" step="0.5" data-bind="pointsOverride" value="${e.pointsOverride}"></div>` : ""}
+        ${e.pointsOverride != null ? `<div class="field"><span>Points (override)</span><input type="number" step="0.5" data-bind="pointsOverride" value="${e.pointsOverride}"></div>` : ""}`}
       </div>
       ${E.HIDDEN_TYPES.has(e.type) ? "" : `
       <div class="group"><h3>Details (optional)</h3>
@@ -2814,7 +2905,18 @@ document.addEventListener("click", (ev) => {
     case "leave-edit": goToLeave(t.dataset.id); break;
     case "leave-page": ui.leaveView = null; goToLeave(null); break;
     case "leave-history": ui.leaveView = "history"; render(); break;
-    case "leave-new": openLeaveDetails(newLeaveDraft(), true); break;
+    case "leave-new": openLeaveWizard(); break;
+    case "lw-go": overlay.step = Number(t.dataset.step); renderLeaveWizard(); break;
+    case "lw-type": {
+      const l = overlay.draft;
+      l.leaveType = t.dataset.value;
+      if (!isMedicalLeave(l)) l.triggerDate = l.startDate;
+      overlay.step = 1;
+      renderLeaveWizard();
+      break;
+    }
+    case "lw-cat": overlay.draft.category = t.dataset.value; renderLeaveWizard(); break;
+    case "lw-status": overlay.draft.status = t.dataset.value; overlay.step = 4; renderLeaveWizard(); break;
     case "leave-details": { const l = data.leaves.find((x) => x.id === t.dataset.id); if (l) openLeaveDetails(l); break; }
     case "ld-save": {
       const l = overlay.draft;
@@ -3107,6 +3209,14 @@ document.addEventListener("change", (ev) => {
     renderReprimandEditor();
     return;
   }
+  if (overlay?.kind === "leaveWizard" && el.dataset.ld) {
+    const l = overlay.draft, key = el.dataset.ld;
+    // The trigger date follows the start date until it's set to something else.
+    if (key === "startDate" && (!l.triggerDate || l.triggerDate === l.startDate)) l.triggerDate = el.value;
+    l[key] = el.value;
+    if (key === "startDate") renderLeaveWizard();
+    return;
+  }
   if (overlay?.kind === "leaveDetails" && (el.dataset.ld || el.dataset.ldTime)) {
     const l = overlay.draft;
     if (el.dataset.ldTime) {
@@ -3144,11 +3254,15 @@ document.addEventListener("change", (ev) => {
   if (!key || !overlay) return;
   if (overlay.kind === "entry") {
     const e = overlay.entry;
-    if (key === "override") e.pointsOverride = el.checked ? (E.run([...data.entries.filter((x) => x.id !== e.id), e], data.settings).evals.get(e.id)?.basePoints ?? 0) : null;
+    if (key === "nullified") {
+      if (el.checked) { e.nullified = true; e.pointsOverride = 0; }
+      else { delete e.nullified; delete e.nullifiedReason; e.pointsOverride = null; }
+    } else if (key === "nullifiedReason") { if (el.value.trim()) e.nullifiedReason = el.value; else delete e.nullifiedReason; }
+    else if (key === "override") e.pointsOverride = el.checked ? (E.run([...data.entries.filter((x) => x.id !== e.id), e], data.settings).evals.get(e.id)?.basePoints ?? 0) : null;
     else if (key === "otherBreaksString") e.otherBreaksString = el.checked;
     else if (key === "pointsOverride" || key === "otherPoints") e[key] = Number(el.value) || 0;
     else e[key] = el.value;
-    if (["date", "type", "stringMode", "override", "otherPoints", "otherBreaksString"].includes(key)) renderEntryEditor();
+    if (["date", "type", "stringMode", "override", "nullified", "otherPoints", "otherBreaksString"].includes(key)) renderEntryEditor();
   } else if (overlay.kind === "rep") {
     const r = overlay.rep;
     if (key === "ruleDays") r.ruleDays = Number(el.value);
@@ -3387,3 +3501,11 @@ appVersion().then((v) => { appVer = v; const el = document.getElementById("sb-ve
 (tauri ? tauri.core.invoke("app_info").then((i) => i.build) : import("./app-version.js").then((m) => m.default.build))
   .then((b) => { appBuild = b; const el = document.getElementById("sb-build"); if (el) el.textContent = b; }).catch(() => {});
 maybeShowIntro().then((shown) => { if (!shown) maybeShowWhatsNew(); });
+
+// Info tooltips: hover shows them on desktop; a tap toggles one (iPhone Safari doesn't focus a tapped
+// button), and a tap anywhere else closes it.
+document.addEventListener("click", (e) => {
+  const tip = e.target.closest?.(".info-tip");
+  document.querySelectorAll(".info-tip.open").forEach((t) => t !== tip && t.classList.remove("open"));
+  if (tip) tip.classList.toggle("open");
+});

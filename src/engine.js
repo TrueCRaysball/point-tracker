@@ -139,7 +139,9 @@ export function run(entries, s, through = null) {
       default:
         st.active = false;
     }
-    ev.points = e.pointsOverride ?? ev.basePoints;
+    // A nullified point stays on the record but counts for nothing. (It also saves pointsOverride: 0,
+    // so a copy of the app from before this existed counts it as zero too.)
+    ev.points = e.nullified ? 0 : e.pointsOverride ?? ev.basePoints;
     out.set(e.id, ev);
   }
   return { evals: out, string: st };

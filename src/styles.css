@@ -1735,3 +1735,156 @@ body .dots .dot.on {
 /* Phone header: logo, then the wordmark with the badges in a row beneath it. */
 .m-title-wrap .wordmark { height: 22px; max-width: 100%; object-fit: contain; object-position: left center; }
 .m-badges { display: flex; gap: 5px; }
+
+/* Termination warning before the final one: an info icon beside the count, words in a glass tooltip. */
+.info-tip {
+  position: relative; display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; flex: none;
+  border: 0; border-radius: 50%; background: none; color: var(--text2); cursor: help; box-shadow: none;
+}
+.info-tip > svg { width: 19px; height: 19px; }
+.info-tip:hover, .info-tip:focus-visible { color: var(--blue); }
+.it-pop {
+  position: absolute; bottom: calc(100% + 10px); left: 50%; transform: translate(-50%, 4px); opacity: 0; pointer-events: none; z-index: 30;
+  display: flex; flex-direction: column; gap: 2px; width: max-content; max-width: 240px; padding: 9px 13px; border-radius: 12px;
+  text-align: left; font: 400 13px var(--font-body, inherit); color: var(--text2); white-space: normal;
+  background: var(--pop-glass); border: 1px solid var(--glass-edge); box-shadow: var(--pop-shadow);
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  transition: opacity 0.12s, transform 0.12s; transition-delay: 0s;
+}
+.it-pop b { font: 600 13.5px var(--font-head); color: var(--text); }
+.info-tip:hover .it-pop, .info-tip:focus .it-pop, .info-tip.open .it-pop { opacity: 1; transform: translate(-50%, 0); transition-delay: 0.25s; }
+.info-tip:focus .it-pop, .info-tip.open .it-pop { transition-delay: 0s; }
+body.mobile .it-pop { left: -90px; transform: translate(0, 4px); }
+body.mobile .info-tip:focus .it-pop, body.mobile .info-tip.open .it-pop { transform: translate(0, 0); }
+
+/* The count line takes whatever height the card has left under the ring and tiles, and the "1 / 4"
+   grows to fill it; the icon, label, info and markers stay centred on it. */
+body:not(.mobile) .rep-hero .rh-count { flex: 1 1 auto; min-height: 52px; container-type: size; align-content: center; }
+body:not(.mobile) .rep-hero .rh-count .num { font-size: clamp(28px, min(78cqh, 10cqw), 96px); }
+/* Kept on one line so the height above is all the number's: the label wraps inside itself and the
+   markers narrow before anything drops to a second row. */
+body:not(.mobile) .rep-hero .rh-count { flex-wrap: nowrap; }
+body:not(.mobile) .rep-hero .rh-label { white-space: normal; min-width: 0; flex: 0 1 auto; line-height: 1.15; }
+body:not(.mobile) .rep-hero .rh-count .spacer { min-width: 4px; }
+body:not(.mobile) .rep-hero .dots { flex: 0 1 auto; min-width: 0; }
+body:not(.mobile) .rep-hero .dots .dot { flex: 0 1 var(--dw); min-width: 18px; }
+/* Once the number is tall enough for two lines of label beside it, the label stacks
+   ("Reprimands" over "in effect") instead of running long. */
+@container (min-height: 58px) {
+  body:not(.mobile) .rep-hero .rh-label > span { display: block; }
+  body:not(.mobile) .rep-hero .rh-label { font-size: clamp(18px, 26cqh, 30px); line-height: 1.1; }
+}
+/* The info icon rides at the end of the label ("in effect ⓘ"), sized to the text. */
+.rh-l2 { white-space: nowrap; }
+.rh-label .info-tip { width: 1.3em; height: 1.3em; vertical-align: -0.28em; margin-left: 0.15em; font-size: inherit; }
+.rh-label .info-tip > svg { width: 0.95em; height: 0.95em; }
+.rh-label .it-pop { font-size: 13px; }
+/* The status icon (gavel, caution, check) grows with the number too. */
+body:not(.mobile) .rep-hero .rh-count .pi { font-size: clamp(22px, 42cqh, 44px); }
+body:not(.mobile) .rep-hero .rh-count .pi svg { width: 1em; height: 1em; }
+
+/* A nullified point: what the rules gave it, struck through. */
+s.nullified { text-decoration-thickness: 1.5px; text-decoration-color: color-mix(in srgb, var(--text2) 80%, transparent); color: var(--text2); }
+
+/* Phone: the same reprimand card as the computer's Home, sized down — ring beside the three tiles,
+   then the count with its markers and (at the final warning) the banner. */
+body.mobile .rep-hero { width: auto; padding: 14px; gap: 12px; }
+body.mobile .rep-hero .rh-top { gap: 12px; }
+body.mobile .rep-hero .rh-ring { width: 124px; }
+body.mobile .rep-hero .rh-days { font-size: 40px; }
+body.mobile .rep-hero .rh-unit { font-size: 16px; }
+body.mobile .rep-hero .rh-pct { font-size: 11px; }
+body.mobile .rh-tiles { gap: 6px; }
+body.mobile .rep-hero .stat-tile { gap: 9px; padding: 6px 9px; border-radius: 13px; }
+body.mobile .rep-hero .st-icon { width: 30px; height: 30px; }
+body.mobile .rep-hero .st-icon svg { width: 16px; height: 16px; }
+body.mobile .rep-hero .st-value { font-size: 18px; }
+body.mobile .rep-hero .st-value small { font-size: 12px; }
+body.mobile .rep-hero .st-label { font-size: 11px; }
+body.mobile .rep-hero .st-sub { font-size: 10px; }
+body.mobile .rep-hero .rh-count { gap: 7px; flex-wrap: nowrap; }
+body.mobile .rep-hero .rh-count .pi { font-size: 22px; }
+body.mobile .rep-hero .rh-count .num { font-size: 30px; }
+body.mobile .rep-hero .rh-label { font-size: 13px; white-space: normal; line-height: 1.1; min-width: 0; }
+body.mobile .rep-hero .rh-label > span { display: block; }
+body.mobile .rep-hero .dots { --dw: 30px; --dh: 18px; --dg: 5px; padding: 0 2px; flex: 0 1 auto; min-width: 0; }
+body.mobile .rep-hero .dots .dot { flex: 0 1 var(--dw); min-width: 16px; }
+body.mobile .rep-hero .rh-count .spacer { min-width: 2px; }
+@media (max-width: 360px) {
+  body.mobile .rep-hero { padding: 12px; }
+  body.mobile .rep-hero .rh-top { gap: 9px; }
+  body.mobile .rep-hero .rh-ring { width: 100px; }
+  body.mobile .rep-hero .rh-days { font-size: 32px; }
+  body.mobile .rep-hero .rh-unit { font-size: 13px; }
+  body.mobile .rep-hero .rh-pct { font-size: 9.5px; }
+  body.mobile .rep-hero .stat-tile { gap: 7px; padding: 5px 7px; }
+  body.mobile .rep-hero .st-icon { width: 26px; height: 26px; }
+  body.mobile .rep-hero .st-icon svg { width: 14px; height: 14px; }
+  body.mobile .rep-hero .st-value { font-size: 16px; }
+  body.mobile .rep-hero .st-label { font-size: 10px; }
+  body.mobile .rep-hero .st-sub { font-size: 9.5px; }
+  body.mobile .rep-hero .rh-count { gap: 5px; }
+  body.mobile .rep-hero .rh-count .pi { font-size: 18px; }
+  body.mobile .rep-hero .rh-count .num { font-size: 25px; }
+  body.mobile .rep-hero .rh-label { font-size: 11.5px; }
+  body.mobile .rep-hero .dots { --dw: 24px; --dh: 15px; --dg: 4px; }
+  body.mobile .rep-hero .dots .dot { min-width: 12px; }
+}
+/* Phone ring text: kept clear of the ring's inner edge (the old sizes let "% remaining" touch it). */
+body.mobile .rep-hero .rh-days { font-size: 34px; }
+body.mobile .rep-hero .rh-unit { font-size: 15px; }
+body.mobile .rep-hero .rh-pct { font-size: 10px; margin-top: 1px; }
+@media (max-width: 360px) {
+  body.mobile .rep-hero .rh-ring { width: 104px; }
+  body.mobile .rep-hero .rh-days { font-size: 27px; }
+  body.mobile .rep-hero .rh-unit { font-size: 12.5px; }
+  body.mobile .rep-hero .rh-pct { font-size: 8.5px; }
+}
+
+/* ==========================================================================
+   New-leave wizard: a step bar, one question per step, choice cards, and a review.
+   ========================================================================== */
+.lw .lw-lead { margin: 0 0 4px; color: var(--text2); }
+.lw .lw-h { margin: 6px 0 0; font: 600 12px var(--font-head); text-transform: uppercase; letter-spacing: 0.06em; color: var(--text2); }
+.lw-steps { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin: -2px 0 4px; }
+.lw-step { all: unset; display: flex; flex-direction: column; gap: 6px; cursor: pointer; min-width: 0; }
+.lw-step[disabled] { cursor: default; }
+.lw-bar { height: 5px; border-radius: 999px; background: rgba(var(--ink), 0.12); }
+.lw-step.done .lw-bar { background: color-mix(in srgb, var(--blue) 55%, transparent); }
+.lw-step.on .lw-bar { background: var(--grad-primary); box-shadow: 0 0 10px -2px color-mix(in srgb, var(--blue) 80%, transparent); }
+.lw-name { font: 600 11.5px var(--font-head); color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lw-step.on .lw-name { color: var(--text); }
+.lw-step:not([disabled]):hover .lw-name { color: var(--text); }
+.lw-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.lw-grid.one { grid-template-columns: 1fr; }
+.lw-choice {
+  position: relative; display: flex; align-items: center; gap: 12px; padding: 11px 14px; border-radius: 14px; text-align: left;
+  font: inherit; color: var(--text); cursor: pointer;
+  background: var(--sheen), color-mix(in srgb, var(--c) 6%, var(--panel-glass)); border: 1px solid color-mix(in srgb, var(--c) 22%, var(--glass-edge));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05); transition: border-color 0.15s, box-shadow 0.15s, transform 0.15s;
+}
+.lw-choice:hover { border-color: color-mix(in srgb, var(--c) 60%, transparent); transform: translateY(-1px); }
+.lw-choice.on { border-color: var(--c); box-shadow: 0 0 0 1px var(--c), 0 6px 18px -8px color-mix(in srgb, var(--c) 80%, transparent); }
+.lw-choice .st-icon { width: 36px; height: 36px; }
+.lw-choice .st-icon svg { width: 19px; height: 19px; }
+.lw-ct { min-width: 0; display: flex; flex-direction: column; gap: 2px; line-height: 1.25; }
+.lw-ct b { font: 600 14.5px var(--font-head); }
+.lw-ct span { font-size: 12.5px; color: var(--text2); }
+.lw-tick { position: absolute; top: 8px; right: 9px; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; background: var(--c); color: #fff; }
+.lw-tick svg { width: 13px; height: 13px; }
+.lw-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.lw-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 999px; font: 600 13px var(--font-head); color: var(--text); cursor: pointer;
+  background: color-mix(in srgb, var(--c) 8%, var(--panel-glass)); border: 1px solid color-mix(in srgb, var(--c) 28%, var(--glass-edge));
+}
+.lw-chip svg { width: 15px; height: 15px; color: var(--c); }
+.lw-chip.on { background: color-mix(in srgb, var(--c) 26%, var(--panel-glass)); border-color: var(--c); }
+.lw .note { display: flex; gap: 8px; align-items: flex-start; }
+.lw .note > svg { flex: none; width: 15px; height: 15px; margin-top: 2px; color: var(--blue); }
+.lw-review { display: flex; flex-direction: column; border-radius: 14px; border: 1px solid var(--glass-edge); background: var(--panel-glass); overflow: hidden; }
+.lw-row { display: grid; grid-template-columns: 150px 1fr auto; align-items: center; gap: 10px; padding: 9px 12px; }
+.lw-row + .lw-row { border-top: 1px solid rgba(var(--ink), 0.08); }
+.lw-row > span:nth-child(2) { min-width: 0; overflow-wrap: anywhere; }
+body.mobile .lw-grid { grid-template-columns: 1fr; }
+body.mobile .lw-row { grid-template-columns: 110px 1fr auto; font-size: 13.5px; }
+body.mobile .lw-name { font-size: 10px; }
