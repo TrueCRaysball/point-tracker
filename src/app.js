@@ -59,6 +59,7 @@ async function load() {
   data.confirmations.expirations ??= [];
   data.confirmations.leaveDismissed ??= [];
   data.leaves ??= [];
+  data.shifts ??= [];
   data.deleted ??= {};
   normalizeLeaves();
   takeSnapshot();
@@ -93,13 +94,13 @@ function persist({ fromSync = false } = {}) {
 // Every record gets a "mod" time when it changes, and deleted records are remembered in data.deleted,
 // so two devices can be merged without one wiping out the other.
 
-const SYNCED = ["entries", "reprimands", "leaves"];
+const SYNCED = ["entries", "reprimands", "leaves", "shifts"];
 let snapshot = null; // record id → JSON as last saved
 let settingsSnapshot = "";
 const recordKey = ({ mod, ...rest }) => JSON.stringify(rest);
 function takeSnapshot() {
   snapshot = new Map();
-  for (const c of SYNCED) for (const x of data[c]) snapshot.set(x.id, recordKey(x));
+  for (const c of SYNCED) for (const x of data[c] ?? []) snapshot.set(x.id, recordKey(x));
   settingsSnapshot = JSON.stringify(data.settings);
 }
 /** Stamps records changed since the last save and remembers deletions. True if anything changed. */
@@ -109,7 +110,7 @@ function trackChanges() {
   let changed = false;
   data.deleted ??= {};
   for (const c of SYNCED) {
-    for (const x of data[c]) {
+    for (const x of data[c] ?? []) {
       seen.add(x.id);
       if (snapshot.get(x.id) !== recordKey(x)) { x.mod = now; changed = true; }
     }
@@ -670,6 +671,7 @@ async function finishImport(imported) {
   data.entries ??= [];
   data.reprimands ??= [];
   data.leaves ??= [];
+  data.shifts ??= [];
   data.deleted ??= {};
   data.confirmations ??= {};
   for (const k of ["dropOffs", "expirations", "leaveDismissed"]) data.confirmations[k] ??= [];
@@ -681,7 +683,7 @@ async function finishImport(imported) {
 // ---------- Nearby Sync ----------
 
 const syncPayload = () => ({
-  entries: data.entries, reprimands: data.reprimands, leaves: data.leaves, deleted: data.deleted ?? {},
+  entries: data.entries, reprimands: data.reprimands, leaves: data.leaves, shifts: data.shifts, deleted: data.deleted ?? {},
   settings: data.settings, settingsMod: data.settingsMod, confirmations: data.confirmations,
 });
 const safeFileName = (f) => typeof f === "string" && f.length > 0 && f.length < 200 && !/[\\/]|\.\./.test(f);
@@ -977,6 +979,7 @@ const EC = [
   { id: "points", title: "Points", w: 50, center: true },
   { id: "occ", title: "Occurrence", w: 85, center: true, help: "Which occurrence this is in the longest window (365 days) up to its first call-in" },
   { id: "details", title: "Details", w: 115 },
+  { id: "notes", title: "Notes", w: 200 },
   { id: "window", title: "Window Count", w: 300, help: "Which point this is in each window as of the viewed date. Dim = no longer counting." },
 ];
 const RC = [
@@ -987,7 +990,18 @@ const RC = [
   { id: "status", title: "Status", w: 205 },
 ];
 const tableWidth = (cols) => cols.reduce((a, c) => a + c.w + 12, 0) + 44;
-const SIDE_BY_SIDE_WIDTH = tableWidth(EC) + 18 + 14 + tableWidth(RC) + 18;
+// Side-by-side is decided by the default widths (Notes left out), so dragging a column wider doesn't flip the layout.
+const SIDE_BY_SIDE_WIDTH = tableWidth(EC.filter((c) => c.id !== "notes")) + 18 + 14 + tableWidth(RC) + 18;
+
+/** Column widths the user dragged (desktop tables), kept per table. Double-click an edge to reset it. */
+const COLS = { EC, RC };
+for (const [k, cols] of Object.entries(COLS)) {
+  let saved = {};
+  try { saved = JSON.parse(pref(`colw.${k}`, "{}")) || {}; } catch {}
+  for (const c of cols) { c.def = c.w; if (saved[c.id] > 0) c.w = saved[c.id]; }
+}
+const COL_MIN = 40;
+const saveColW = (k) => setPref(`colw.${k}`, JSON.stringify(Object.fromEntries(COLS[k].filter((c) => c.w !== c.def).map((c) => [c.id, c.w]))));
 
 const FILTERS = {
   all: ["Call-ins", (e) => !E.HIDDEN_TYPES.has(e.type)],
@@ -1039,7 +1053,8 @@ function render() {
   const ev = E.evaluate(data, asOf());
   document.body.classList.toggle("mobile", isMobile());
   if (isMobile()) return renderMobile(ev);
-  const body = ui.page === "calendar" ? calendarPage(ev) : ui.page === "settings" ? settingsPage()
+  if (ui.page === "shifts" && !shiftsOn()) ui.page = "overview";
+  const body = ui.page === "shifts" ? shiftsPage(ev) : ui.page === "calendar" ? calendarPage(ev) : ui.page === "settings" ? settingsPage()
     : ui.page === "leaves" ? leavesPage(ev) : ui.page === "callins" ? callinsPage(ev)
     : ui.page === "reprimands" ? reprimandsPage(ev) : overviewPage(ev);
   // A page change (not an ordinary refresh) fades the new page in as it rises into place.
@@ -1119,8 +1134,10 @@ let lastPage = null;
 let appVer = null, appBuild = null; // filled in once at startup (see the end of this file), for the foot of the sidebar
 function sidebar() {
   const pageBtn = ([id, ic, label]) => `<button class="${ui.page === id ? "on" : ""}" data-action="page" data-page="${id}" aria-label="${label}">${icon(ic)}<span class="sb-tip" aria-hidden="true">${label}</span></button>`;
+  // Shifts is optional (Settings → Shifts), and sits after the Calendar when it's on.
+  const nav = shiftsOn() ? NAV.flatMap((n) => n[0] === "calendar" ? [n, ["shifts", "calendar-clock", "Shifts"]] : [n]) : NAV;
   return `<nav class="sidebar" aria-label="Pages"><span class="sb-ind" aria-hidden="true"></span>
-    <div class="sb-group">${NAV.map(pageBtn).join("")}</div>
+    <div class="sb-group">${nav.map(pageBtn).join("")}</div>
     <hr class="sb-div"><span class="sb-fill"></span><hr class="sb-div">
     <div class="sb-group">${pageBtn(["settings", "settings", "Settings"])}
       <button data-action="about" aria-label="About Point Tracker">${icon("info")}<span class="sb-tip" aria-hidden="true">About</span></button></div>
@@ -1188,8 +1205,7 @@ function footer() {
       <span class="disclaimers">${disclaimerHTML()}</span></span>
     <span class="spacer"></span>
     <span id="saved-flash" class="saved-flash">${icon("check")} Saved</span>
-    <button class="linkbtn" data-action="reload" title="Reload from disk">${icon("refresh-cw")}</button>
-    <span>Last saved: <span id="last-saved">${lastSavedText()}</span></span>
+    <button class="linkbtn foot-sync" data-action="foot-sync" title="${S.paired() && S.config()?.devices.length ? "Sync now (and reload from disk)" : "Reload from disk"}">${icon("refresh-cw")}<span>Last saved: <span id="last-saved">${lastSavedText()}</span></span></button>
   </footer>`;
 }
 
@@ -2007,8 +2023,13 @@ function updateRepExpand() {
 }
 const moreBtn = () => `<button class="btn-subtle square" data-action="more-menu" title="More">${icon("ellipsis")}</button>`;
 
-const headCells = (cols, labels = {}) =>
-  cols.map((c) => `<div style="width:${c.w}px;flex:none" ${c.help ? `title="${esc(c.help)}"` : ""}>${labels[c.id] ?? c.title}</div>`).join("");
+const headCells = (cols, labels = {}) => {
+  const k = cols === EC ? "EC" : "RC";
+  return cols.map((c) => `<div class="th" data-col="${c.id}" style="width:${c.w}px;flex:none" ${c.help ? `title="${esc(c.help)}"` : ""}><span class="th-l">${labels[c.id] ?? c.title}</span><span class="col-rs" data-tbl="${k}" data-col="${c.id}" title="Drag to resize · Double-click to reset"></span></div>`).join("");
+};
+
+/** The text for a call-in's Notes column: its note, plus why its point was nullified. */
+const entryNotes = (e) => [e.note?.trim(), e.nullified && e.nullifiedReason ? `Nullified: ${e.nullifiedReason}` : e.nullified ? "Point nullified" : ""].filter(Boolean).join(" · ");
 
 /** Entries after the Filter menu's time window and type choices, in the chosen order. */
 function filteredEntries(ev) {
@@ -2026,7 +2047,7 @@ function filteredEntries(ev) {
 function entriesTable(ev) {
   const { rows, empty } = filteredEntries(ev);
   return `
-    <div style="min-width:${tableWidth(EC)}px;display:flex;flex-direction:column;flex:1;min-height:0">
+    <div class="ctable" data-tbl="EC" style="min-width:${tableWidth(EC)}px;display:flex;flex-direction:column;flex:1;min-height:0">
       <div class="thead">${headCells(EC, { date: `<button data-action="sort">Date ${icon(ui.newestFirst ? "chevron-down" : "chevron-up")}</button>` })}</div>
       ${rows.length ? `<div class="tbody">${rows.map((e) => entryRow(e, ev)).join("")}</div>` : `<div class="empty">${empty}</div>`}
     </div>`;
@@ -2037,15 +2058,16 @@ function entryRow(e, ev) {
   const d = Day.parse(e.date), details = detailsText(e, ev);
   const chips = p > 0 && !used && d <= ev.asOf
     ? E.sortedRules(ev.settings).map((r) => chip(r, ev.positions.get(e.id)?.[r.id])).join("") : "";
-  const w = Object.fromEntries(EC.map((c) => [c.id, c.w]));
+  const w = Object.fromEntries(EC.map((c) => [c.id, c.w])), notes = entryNotes(e);
   return `
   <div class="trow ${d > ev.asOf ? "future" : ""}" data-row="entry" data-id="${e.id}">
-    <div class="cell" style="width:${w.date}px">${Day.short(d)}</div>
-    <div class="cell typecell" style="width:${w.type}px">${icon(TYPE_ICON[e.type])}<span class="cell">${esc(E.displayType(e))}</span>${e.note ? `<span class="muted" title="Has a note">${icon("notepad-text")}</span>` : ""}</div>
-    <div class="cell center tnum ${used || e.nullified ? "muted" : ""}" style="width:${w.points}px;${used ? "text-decoration:line-through" : ""}">${e.nullified ? nullifiedPts(e, x) : p === 0 ? "–" : E.fmtPts(p)}</div>
-    <div class="cell center tnum ${x?.stringNumber ? "" : "muted"}" style="width:${w.occ}px">${x?.stringNumber ?? "—"}</div>
-    <div class="cell ${x?.medicalLeave ? "red" : "muted"}" style="width:${w.details}px" title="${esc(details)}">${esc(details)}</div>
-    <div class="cell chips" style="width:${w.window}px">${chips}</div>
+    <div class="cell" data-col="date" style="width:${w.date}px">${Day.short(d)}</div>
+    <div class="cell typecell" data-col="type" style="width:${w.type}px">${icon(TYPE_ICON[e.type])}<span class="cell">${esc(E.displayType(e))}</span></div>
+    <div class="cell center tnum ${used || e.nullified ? "muted" : ""}" data-col="points" style="width:${w.points}px;${used ? "text-decoration:line-through" : ""}">${e.nullified ? nullifiedPts(e, x) : p === 0 ? "–" : E.fmtPts(p)}</div>
+    <div class="cell center tnum ${x?.stringNumber ? "" : "muted"}" data-col="occ" style="width:${w.occ}px">${x?.stringNumber ?? "—"}</div>
+    <div class="cell ${x?.medicalLeave ? "red" : "muted"}" data-col="details" style="width:${w.details}px" title="${esc(details)}">${esc(details)}</div>
+    <div class="cell ${notes ? "" : "muted"}" data-col="notes" style="width:${w.notes}px" ${notes ? `title="${esc(notes)}"` : ""}>${notes ? esc(notes) : "—"}</div>
+    <div class="cell chips" data-col="window" style="width:${w.window}px">${chips}</div>
   </div>`;
 }
 
@@ -2066,15 +2088,15 @@ function reprimandsTable(ev, expanded = false) {
       : n ? `<span class="red">In effect until ${Day.short(ev.activeGroup.expires)}</span>` : `<span class="muted">Expired</span>`;
     return `
     <div class="trow" data-row="rep" data-id="${r.id}">
-      <div class="cell center tnum ${n ? "red" : "muted"}" style="width:${w.number}px;font-weight:${n ? 600 : 400}">${n ?? "—"}</div>
-      <div class="cell typecell" style="width:${w.signed}px">${Day.short(signed)}${r.note ? `<span class="muted" title="Has a note">${icon("notepad-text")}</span>` : ""}</div>
-      <div class="cell" style="width:${w.threshold}px">${thresholdText(r, ev.settings)}</div>
-      <div class="cell" style="width:${w.points}px">${r.pointEntryIDs?.length ? `${E.fmtPts(total)} pts (${r.pointEntryIDs.length})` : "—"}</div>
-      <div class="cell" style="width:${w.status}px">${status}</div>
+      <div class="cell center tnum ${n ? "red" : "muted"}" data-col="number" style="width:${w.number}px;font-weight:${n ? 600 : 400}">${n ?? "—"}</div>
+      <div class="cell typecell" data-col="signed" style="width:${w.signed}px">${Day.short(signed)}${r.note ? `<span class="muted" title="Has a note">${icon("notepad-text")}</span>` : ""}</div>
+      <div class="cell" data-col="threshold" style="width:${w.threshold}px">${thresholdText(r, ev.settings)}</div>
+      <div class="cell" data-col="points" style="width:${w.points}px">${r.pointEntryIDs?.length ? `${E.fmtPts(total)} pts (${r.pointEntryIDs.length})` : "—"}</div>
+      <div class="cell" data-col="status" style="width:${w.status}px">${status}</div>
     </div>`;
   }).join("");
   return `
-    <div class="${expanded ? "" : "rep-table"}" style="min-width:${tableWidth(RC)}px;display:flex;flex-direction:column;flex:1;min-height:0">
+    <div class="ctable ${expanded ? "" : "rep-table"}" data-tbl="RC" style="min-width:${tableWidth(RC)}px;display:flex;flex-direction:column;flex:1;min-height:0">
       <div class="thead">${headCells(RC)}</div>
       ${rows.length ? `<div class="tbody">${body}</div>` : `<div class="empty">No reprimands recorded.</div>`}
     </div>`;
@@ -2103,6 +2125,11 @@ function calendarItems(ev) {
     if (!byDay.has(d)) byDay.set(d, []);
     byDay.get(d).push({ kind: "rep", r });
   }
+  if (shiftsOn()) for (const sh of data.shifts) {
+    const d = Day.parse(sh.date);
+    if (!byDay.has(d)) byDay.set(d, []);
+    byDay.get(d).unshift({ kind: "shift", sh });
+  }
   return byDay;
 }
 
@@ -2126,11 +2153,17 @@ function leaveDays(asOfDay) {
 /** Color class for a calendar item. */
 function calClass(it, ev) {
   if (it.kind === "rep") return "c-red";
+  if (it.kind === "shift") return "c-teal";
   const e = it.e, x = ev.evals.get(e.id), p = x?.points ?? 0;
   return x?.medicalLeave ? "c-red" : e.type === "callPersonal" ? "c-orange" : e.type === "callSick" ? (p > 0 ? "c-blue" : "c-gray") : "c-yellow";
 }
 
 function calPill(it, ev) {
+  if (it.kind === "shift") {
+    const co = shiftCallOut(it.sh);
+    return `<button class="cal-pill c-teal ${co ? "used" : ""}" data-action="shift-edit" data-id="${it.sh.id}" title="${esc(`Shift · ${shiftTimes(it.sh)}${co ? " (called out)" : ""}${it.sh.note ? ` · ${it.sh.note}` : ""}`)}">
+      ${icon("calendar-clock")}<span>${esc(isMobile() ? `Shift · ${shiftTimes(it.sh)}${it.sh.note ? ` · ${it.sh.note}` : ""}` : shiftTimes(it.sh, true))}</span>${isMobile() && co ? "<b>Called out</b>" : ""}</button>`;
+  }
   if (it.kind === "rep") return `<button class="cal-pill c-red" data-row="rep" data-id="${it.r.id}">${icon("gavel")}<span>Reprimand signed</span></button>`;
   const e = it.e, x = ev.evals.get(e.id), p = x?.points ?? 0, used = ev.neutralizedBy.has(e.id);
   const label = e.type === "callSick" ? "Sick" : e.type === "callPersonal" ? "Personal" : E.displayType(e);
@@ -2180,6 +2213,7 @@ function calendarPage(ev) {
         <button class="date" data-action="cal-today">Today</button>
         <button class="arrow" data-action="cal-nav" data-delta="1" title="Next month">${icon("chevron-right")}</button>
       </div>
+      ${shiftsOn() ? `<button class="btn-subtle" data-action="shift-new" data-date="${Day.iso(ui.calSelected ?? Math.max(asOf(), first))}">${icon("calendar-clock")} Add Shift</button>` : ""}
       ${addEntryBtn()}
     </div>
     <div class="cal-legend muted">
@@ -2188,6 +2222,7 @@ function calendarPage(ev) {
       <span class="cal-pill c-orange">${icon("user")}<span>Personal</span></span>
       <span class="cal-pill c-red">${icon("gavel")}<span>Reprimand signed</span></span>
       <span class="cal-pill c-amber">${icon("pt-leave")}<span>Leave</span></span>
+      ${shiftsOn() ? `<span class="cal-pill c-teal">${icon("calendar-clock")}<span>Shift</span></span>` : ""}
       <span class="spacer"></span><span>Click an item for details · double-click a day to add an entry</span>
     </div>
     <div class="cal-dow">${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => `<div>${d}</div>`).join("")}</div>
@@ -2381,6 +2416,7 @@ function mCalendar(ev) {
       <div class="m-cal-grid">${cells}</div>
     </div>
     <div class="m-section-head small"><b class="head">${Day.long(sel)}</b><span class="spacer"></span>
+      ${shiftsOn() ? `<button class="btn-subtle small" data-action="shift-new" data-date="${Day.iso(sel)}">${icon("plus")} Shift</button>` : ""}
       <button class="btn-subtle small" data-action="cal-today">Today</button></div>
     ${items.length || selLeaves ? `<div class="m-cal-items">${selLeaves}${items.map((it) => calPill(it, ev)).join("")}</div>` : `<div class="m-empty small">Nothing on this day.</div>`}`;
 }
@@ -2429,7 +2465,8 @@ function showAddSheet(step = "main") {
     : `<div class="sheet-title">Add</div>
        ${item("New Call Out", "phone", `data-action="m-add-step" data-step="callout"`)}
        ${item("New Reprimand", "gavel", `data-action="record" data-rule="0"`)}
-       ${item("New Other Entry", "calendar-plus", `data-action="m-add-step" data-step="other"`)}`;
+       ${item("New Other Entry", "calendar-plus", `data-action="m-add-step" data-step="other"`)}
+       ${shiftsOn() ? item("New Shift", "calendar-clock", `data-action="shift-new"`) : ""}`;
   showSheet(html);
 }
 
@@ -2606,6 +2643,10 @@ function confirmDelete(kind, id) {
 
 function openEntryEditor(entry) {
   overlay = { kind: "entry", entry: structuredClone(entry), isNew: !data.entries.some((e) => e.id === entry.id), added: [], removed: [], original: JSON.stringify(entry) };
+  const e = overlay.entry;
+  // With Shifts on, the times come from a picked shift; "Other" shows the typed-in times instead.
+  overlay.shiftOther = !(e.shiftId && shiftById(e.shiftId)) && !!(e.shiftStart || e.shiftEnd);
+  if (overlay.isNew) autoPickShift(e);
   renderEntryEditor();
 }
 
@@ -2640,9 +2681,10 @@ function renderEntryEditor() {
       </div>
       ${E.HIDDEN_TYPES.has(e.type) ? "" : `
       <div class="group"><h3>Details (optional)</h3>
-        <div class="field"><span>Shift called out of</span><span>
+        ${shiftsOn() ? shiftPicker(e) : ""}
+        ${!shiftsOn() || overlay.shiftOther ? `<div class="field"><span>${shiftsOn() ? "Times" : "Shift called out of"}</span><span>
           <input type="text" class="time-text" data-time="shiftStart" value="${esc(fmtTime(e.shiftStart))}" placeholder="7:00 AM"> to
-          <input type="text" class="time-text" data-time="shiftEnd" value="${esc(fmtTime(e.shiftEnd))}" placeholder="3:30 PM"></span></div>
+          <input type="text" class="time-text" data-time="shiftEnd" value="${esc(fmtTime(e.shiftEnd))}" placeholder="3:30 PM"></span></div>` : ""}
         <div class="field"><span>Submitted to CastLife</span><span>
           <input type="date" data-submit="date" value="${esc((e.submittedAt ?? "").slice(0, 10))}">
           <input type="text" class="time-text" data-submit="time" value="${esc(fmtTime((e.submittedAt ?? "").slice(11, 16)))}" placeholder="6:15 AM">
@@ -2732,6 +2774,280 @@ function newReprimand(ruleDays, prefill) {
   return r;
 }
 
+// ----- Shifts (optional: Settings → Shifts) -----
+// Upcoming shifts, added as you get them, so a call-out can be picked from a list instead of typed in.
+// Desktop: their own page (in the sidebar only when on). Phone: in the Calendar.
+
+const shiftsOn = () => !!data.settings.shiftsEnabled;
+const shiftById = (id) => id ? data.shifts.find((x) => x.id === id) : null;
+const DOW_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const shiftKey = (sh) => `${sh.date}T${sh.start ?? ""}`;
+const sortedShifts = () => [...data.shifts].sort((a, b) => shiftKey(a).localeCompare(shiftKey(b)));
+/** "7:00 AM – 3:30 PM" (short drops the minutes on the hour, for calendar pills). */
+function shiftTimes(sh, short = false) {
+  const f = (t) => { const s = fmtTime(t); return short ? s.replace(":00", "").replace(/\s?([AP])M/i, (_, m) => m.toLowerCase()) : s; };
+  if (!sh.start) return short ? "Shift" : "Time not set";
+  return sh.end ? `${f(sh.start)} – ${f(sh.end)}` : f(sh.start);
+}
+const shiftDay = (sh) => { const p = dayParts(Day.parse(sh.date)); return `${DOW_SHORT[p.dow]}, ${MONTH_NAMES[p.m].slice(0, 3)} ${p.d}`; };
+const shiftLabel = (sh) => `${shiftDay(sh)} · ${shiftTimes(sh)}`;
+/** Hours in a shift (overnight shifts wrap past midnight). */
+function shiftHours(sh) {
+  if (!sh.start || !sh.end) return null;
+  const m = (t) => { const [h, mm] = t.split(":").map(Number); return h * 60 + mm; };
+  let d = m(sh.end) - m(sh.start);
+  if (d <= 0) d += 24 * 60;
+  return Math.round(d / 6) / 10;
+}
+/** The call-in made from a shift, if any. */
+const shiftCallOut = (sh) => data.entries.find((e) => e.shiftId === sh.id);
+
+function newShift(dateIso) {
+  // Start from the times of the most recently added shift: schedules tend to repeat.
+  const last = [...data.shifts].sort((a, b) => (a.created ?? "").localeCompare(b.created ?? "")).at(-1);
+  // With no day given, continue the schedule: the day after the last saved shift (or the viewed date).
+  const lastDay = data.shifts.reduce((m, x) => Math.max(m, Day.parse(x.date)), -Infinity);
+  if (!dateIso) dateIso = Day.iso(Math.max(asOf(), lastDay + 1));
+  return { id: uuid(), date: dateIso, ...(last?.start ? { start: last.start } : {}), ...(last?.end ? { end: last.end } : {}), created: stamp() };
+}
+
+/** Shifts offered when logging a call-out: from two weeks back onward, not already called out of. */
+function pickableShifts(e) {
+  const from = asOf() - 14;
+  return sortedShifts().filter((sh) => sh.id === e.shiftId
+    || (Day.parse(sh.date) >= from && !data.entries.some((x) => x.id !== e.id && x.shiftId === sh.id)));
+}
+/** A new call-in on a day with exactly one open shift takes that shift. */
+function autoPickShift(e) {
+  if (!shiftsOn() || e.shiftId || e.shiftStart || e.shiftEnd || E.HIDDEN_TYPES.has(e.type)) return;
+  const same = pickableShifts(e).filter((sh) => sh.date === e.date);
+  if (same.length !== 1) return;
+  e.shiftId = same[0].id;
+  if (same[0].start) e.shiftStart = same[0].start;
+  if (same[0].end) e.shiftEnd = same[0].end;
+}
+
+function shiftPicker(e) {
+  const list = pickableShifts(e);
+  const cur = e.shiftId && shiftById(e.shiftId) ? e.shiftId : overlay.shiftOther ? "other" : "";
+  return `<div class="field"><span>Shift${list.length ? "" : `<small class="muted">No shifts saved for these dates</small>`}</span>
+    <select data-bind="shiftPick">
+      <option value="" ${cur === "" ? "selected" : ""}>${list.length ? "Choose a shift…" : "None"}</option>
+      ${list.map((sh) => `<option value="${sh.id}" ${cur === sh.id ? "selected" : ""}>${esc(shiftLabel(sh))}${sh.note ? ` (${esc(sh.note)})` : ""}</option>`).join("")}
+      <option value="other" ${cur === "other" ? "selected" : ""}>Other (type the times)</option>
+    </select></div>`;
+}
+
+function openShiftEditor(sh) {
+  overlay = { kind: "shift", shift: structuredClone(sh), isNew: !data.shifts.some((x) => x.id === sh.id), added: [], removed: [] };
+  renderShiftEditor();
+}
+
+function renderShiftEditor() {
+  const { shift: sh, isNew } = overlay, co = isNew ? null : shiftCallOut(sh);
+  showDialog(`
+    <div class="form">
+      <h2>${isNew ? "Add Shift" : "Edit Shift"}</h2>
+      <div class="group">
+        <div class="field"><span>Date</span><input type="date" data-sh="date" value="${esc(sh.date)}"></div>
+        <div class="field"><span>Starts</span><input type="text" class="time-text" data-sh-time="start" value="${esc(fmtTime(sh.start))}" placeholder="7:00 AM"></div>
+        <div class="field"><span>Ends</span><input type="text" class="time-text" data-sh-time="end" value="${esc(fmtTime(sh.end))}" placeholder="3:30 PM"></div>
+        <div class="field"><span>Note (optional)</span><input data-sh="note" value="${esc(sh.note ?? "")}" placeholder="e.g. Location or role"></div>
+        <div class="note" style="padding-top:8px">Type times like 7:00 AM, 7am or 15:30.${isNew ? " Add &amp; Next Day keeps these times for the following day, for entering a whole schedule." : ""}
+          ${isNew && !isMobile() ? `<button class="linkbtn bulk-link" data-action="shift-bulk">${icon("calendar-range")} Adding a lot? Add several shifts at once…</button>` : ""}</div>
+      </div>
+      ${co ? `<div class="sh-called">${icon("phone")}<span>You called out of this shift (${esc(E.displayType(co))}).</span>
+        <button class="btn-subtle small" data-action="shift-entry" data-id="${co.id}">View Call-in</button></div>`
+      : isNew ? "" : `<div class="sh-called">${icon("phone")}<span>Can't make it to this shift?</span>
+        <button class="btn-primary small" data-action="shift-callout" data-id="${sh.id}">Call Out…</button></div>`}
+    </div>
+    <div class="dialog-actions">
+      ${isNew ? "" : `<button class="btn-subtle btn-danger" data-action="shift-delete" data-id="${sh.id}">Delete…</button>`}
+      <span class="spacer"></span>
+      <button class="btn-subtle" data-action="close">Cancel</button>
+      ${isNew ? `<button class="btn-subtle" data-action="shift-save" data-next="1">Add &amp; Next Day</button>` : ""}
+      <button class="btn-primary" data-action="shift-save">${isNew ? "Add" : "Save"}</button>
+    </div>`);
+}
+
+function saveShift(next) {
+  const bad = document.querySelector("#overlay .time-text.invalid");
+  if (bad) { bad.focus(); alert("One of the times couldn't be read. Try a format like 7:00 AM, 7am or 15:30."); return; }
+  const sh = overlay.shift;
+  if (!sh.date) { alert("Choose the shift's date."); return; }
+  const i = data.shifts.findIndex((x) => x.id === sh.id);
+  i >= 0 ? (data.shifts[i] = sh) : data.shifts.push(sh);
+  // A call-in made from this shift keeps its times in step.
+  const co = shiftCallOut(sh);
+  if (co) { if (sh.start) co.shiftStart = sh.start; else delete co.shiftStart; if (sh.end) co.shiftEnd = sh.end; else delete co.shiftEnd; }
+  save();
+  if (next) {
+    const n = { ...structuredClone(sh), id: uuid(), date: Day.iso(Day.parse(sh.date) + 1), created: stamp() };
+    delete n.mod;
+    openShiftEditor(n);
+    toast("circle-check", `Added ${esc(shiftLabel(sh))}.`);
+  } else closeOverlay();
+}
+
+/**
+ * Desktop: add many shifts at once. Starts with three rows (date, times, note); Add Date adds another,
+ * dated the day after the last row. Rows with a date and a start time become shifts.
+ */
+const BULK_MAX = 14; // two weeks
+function openBulkShifts() {
+  const lastDay = data.shifts.reduce((m, x) => Math.max(m, Day.parse(x.date)), -Infinity);
+  const from = Math.max(asOf(), lastDay + 1);
+  overlay = { kind: "shiftBulk", rows: [0, 1, 2].map((i) => ({ date: Day.iso(from + i) })), added: [], removed: [] };
+  renderBulkShifts();
+}
+
+/** Why a row won't be added (another shift that day, or a repeated date), or "" if it will. */
+function bulkProblems() {
+  const taken = new Set(data.shifts.map((x) => x.date)), seen = new Set();
+  return overlay.rows.map((r) => {
+    if (!r.date) return "";
+    if (taken.has(r.date)) { const x = data.shifts.find((y) => y.date === r.date); return `Already added: ${shiftTimes(x)}`; }
+    if (seen.has(r.date)) return "Same date as a row above";
+    seen.add(r.date);
+    return "";
+  });
+}
+function bulkPlan() {
+  const problems = bulkProblems();
+  const list = overlay.rows.flatMap((r, i) => !r.date || !r.start || problems[i] ? []
+    : [{ id: uuid(), date: r.date, start: r.start, ...(r.end ? { end: r.end } : {}), ...(r.note?.trim() ? { note: r.note.trim() } : {}), created: stamp() }]);
+  list.sort((a, b) => shiftKey(a).localeCompare(shiftKey(b)));
+  return { list, problems };
+}
+
+function bulkSummary() {
+  const { list } = bulkPlan(), n = list.length;
+  return {
+    text: n ? `Adds ${n === 1 ? `1 shift on ${shiftDay(list[0])}` : `${n} shifts, ${shiftDay(list[0])} to ${shiftDay(list.at(-1))}`}.`
+      : "Give each shift a date and a start time.",
+    button: n ? `Add ${n} Shift${n === 1 ? "" : "s"}` : "Add Shifts",
+    n,
+  };
+}
+
+function renderBulkShifts() {
+  const o = overlay, sum = bulkSummary(), { problems } = bulkPlan();
+  const rows = o.rows.map((r, i) => `
+    <div class="bulk-row ${r.date && r.start && !problems[i] ? "on" : ""}" data-bulk-row="${i}">
+      <input type="date" data-bulk-i="${i}" data-k="date" value="${esc(r.date ?? "")}">
+      <input type="text" class="time-text" data-bulk-i="${i}" data-k="start" value="${esc(fmtTime(r.start))}" placeholder="Start">
+      <span class="muted">to</span>
+      <input type="text" class="time-text" data-bulk-i="${i}" data-k="end" value="${esc(fmtTime(r.end))}" placeholder="End">
+      <input type="text" class="bulk-note" data-bulk-i="${i}" data-k="note" value="${esc(r.note ?? "")}" placeholder="Note (optional)">
+      <button class="iconbtn bulk-x" data-action="shift-bulk-remove" data-i="${i}" title="Remove this row" aria-label="Remove this row" ${o.rows.length > 1 ? "" : "disabled"}>${icon("x")}</button>
+      <span class="bulk-warn" ${problems[i] ? "" : "hidden"}>${icon("circle-alert")}<span>${esc(problems[i])}</span></span>
+    </div>`).join("");
+  showDialog(`
+    <div class="form bulk-form">
+      <h2>Add Several Shifts</h2>
+      <div class="note" style="padding:0 2px 10px">One row per shift: choose its date and type its times. Add Date adds another row.</div>
+      <div class="group bulk-list">${rows}
+        <div class="bulk-foot"><button class="btn-subtle small" data-action="shift-bulk-row" ${o.rows.length >= BULK_MAX ? `disabled title="Up to ${BULK_MAX} at a time"` : ""}>${icon("plus")} Add Date</button>
+          ${o.rows.length >= BULK_MAX ? `<span class="note" style="padding:0">Up to ${BULK_MAX} shifts at a time.</span>` : ""}
+          <span class="note" style="padding:0">Type times like 7:00 AM, 7am or 15:30.</span></div></div>
+      <div class="bulk-sum" id="bulk-sum">${icon("calendar-clock")}<span>${esc(sum.text)}</span></div>
+    </div>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button class="btn-subtle" data-action="close">Cancel</button>
+      <button class="btn-primary" id="bulk-go" data-action="shift-bulk-save" ${sum.n ? "" : "disabled"}>${sum.button}</button>
+    </div>`, true);
+}
+
+/** Refreshes the summary and button in place, so typing and tabbing through the form isn't interrupted. */
+function updateBulkSummary() {
+  const sum = bulkSummary(), { problems } = bulkPlan(), el = document.querySelector("#bulk-sum span"), go = document.getElementById("bulk-go");
+  if (el) el.textContent = sum.text;
+  if (go) { go.textContent = sum.button; go.disabled = !sum.n; }
+  overlay.rows.forEach((r, i) => {
+    const row = document.querySelector(`[data-bulk-row="${i}"]`);
+    if (!row) return;
+    row.classList.toggle("on", !!(r.date && r.start && !problems[i]));
+    const w = row.querySelector(".bulk-warn");
+    w.hidden = !problems[i];
+    w.querySelector("span").textContent = problems[i];
+  });
+}
+
+function saveBulkShifts() {
+  const bad = document.querySelector("#overlay .bulk-row .time-text.invalid");
+  if (bad) { bad.focus(); alert("One of the times couldn't be read. Try a format like 7:00 AM, 7am or 15:30."); return; }
+  const { list } = bulkPlan();
+  if (!list.length) return;
+  data.shifts.push(...list);
+  closeOverlay(); save();
+  toast("circle-check", `Added ${list.length} shift${list.length === 1 ? "" : "s"}.`);
+}
+
+/** Opens a new call-in for a shift, with its date and times filled in. */
+function callOutOfShift(sh) {
+  closeOverlay();
+  openEntryEditor({ id: uuid(), date: sh.date, type: "callSick", note: "", stringMode: "auto", otherLabel: "", otherPoints: 0, otherBreaksString: true, created: stamp(),
+    shiftId: sh.id, ...(sh.start ? { shiftStart: sh.start } : {}), ...(sh.end ? { shiftEnd: sh.end } : {}) });
+}
+
+/** Demo only: two weeks of sample shifts from the viewed date, the first time Shifts is turned on. */
+function demoShifts() {
+  const a = asOf(), out = [];
+  for (let i = 0; i < 21; i++) {
+    const d = a + i, dow = dayParts(d).dow;
+    if (dow === 2 || dow === 3) continue; // days off
+    const late = dow === 5 || dow === 6;
+    out.push({ id: uuid(), date: Day.iso(d), start: late ? "14:00" : "07:00", end: late ? "22:30" : "15:30", ...(i % 6 === 4 ? { note: "Training" } : {}), created: stamp() });
+  }
+  return out;
+}
+
+/** Desktop Shifts page: upcoming (or past) shifts by week, each with a quick Call Out. */
+function shiftsPage(ev) {
+  const tab = ui.shiftTab === "past" ? "past" : "upcoming";
+  const all = sortedShifts();
+  const upcoming = all.filter((sh) => Day.parse(sh.date) >= ev.asOf), past = all.filter((sh) => Day.parse(sh.date) < ev.asOf).reverse();
+  const list = tab === "past" ? past : upcoming;
+  const next = upcoming.find((sh) => !shiftCallOut(sh));
+  const weekStart = (sh) => { const d = Day.parse(sh.date); return d - dayParts(d).dow; };
+  const hrs = (xs) => xs.reduce((a, sh) => a + (shiftHours(sh) ?? 0), 0);
+  const thisWeek = upcoming.filter((sh) => weekStart(sh) === ev.asOf - dayParts(ev.asOf).dow);
+  let html = "", wk = null;
+  for (const sh of list) {
+    const w = weekStart(sh);
+    if (w !== wk) {
+      wk = w;
+      const p = dayParts(w), inWeek = list.filter((x) => weekStart(x) === w);
+      const h = hrs(inWeek);
+      html += `<div class="sh-week"><b>Week of ${MONTH_NAMES[p.m].slice(0, 3)} ${p.d}</b><span class="muted">${inWeek.length} shift${inWeek.length === 1 ? "" : "s"}${h ? ` · ${h} hrs` : ""}</span></div>`;
+    }
+    const co = shiftCallOut(sh), d = Day.parse(sh.date), p = dayParts(d), h = shiftHours(sh);
+    html += `<div class="sh-row ${co ? "called" : ""} ${d === ev.asOf ? "today" : ""}" data-action="shift-edit" data-id="${sh.id}" role="button" tabindex="0">
+      <span class="sh-date"><b>${DOW_SHORT[p.dow]}</b><span>${MONTH_NAMES[p.m].slice(0, 3)} ${p.d}</span></span>
+      <span class="sh-time">${esc(shiftTimes(sh))}${h ? `<span class="muted">${h} hrs</span>` : ""}</span>
+      <span class="sh-note muted">${esc(sh.note ?? "")}</span>
+      ${co ? `<button class="sh-status" data-action="shift-entry" data-id="${co.id}" title="Open the call-in">${icon("phone")} Called out · ${esc(E.displayType(co))}</button>`
+        : `<button class="btn-subtle small" data-action="shift-callout" data-id="${sh.id}">${icon("phone")} Call Out…</button>`}
+    </div>`;
+  }
+  const empty = tab === "past" ? "No past shifts." : `No upcoming shifts. Add them as you get them, then pick one when you call out.`;
+  return `
+    ${pageHead("calendar-clock", "teal", "Shifts", "Add your shifts as you get them. When you call out, pick the shift instead of typing it in.",
+      `<button class="btn-subtle" data-action="shift-bulk">${icon("calendar-range")} Add Several…</button><button class="btn-primary" data-action="shift-new">${icon("plus")} Add Shift</button>`)}
+    <div class="page-stats sh-stats">
+      ${statTile("calendar-clock", "teal", String(upcoming.length), "Upcoming shifts", upcoming.length ? `Through ${shiftDay(upcoming.at(-1))}` : "None added yet")}
+      ${statTile("clock", "blue", next ? shiftDay(next) : "—", "Next shift", next ? shiftTimes(next) : "Nothing scheduled")}
+      ${statTile("hourglass", "purple", String(hrs(thisWeek)), "Hours this week", `${thisWeek.length} shift${thisWeek.length === 1 ? "" : "s"} left`)}
+    </div>
+    <div class="panel sh-panel">
+      <div class="log-head"><div class="tabs">
+        <button class="${tab === "upcoming" ? "on" : ""}" data-action="shift-tab" data-tab="upcoming">Upcoming (${upcoming.length})</button>
+        <button class="${tab === "past" ? "on" : ""}" data-action="shift-tab" data-tab="past">Past (${past.length})</button></div></div>
+      <div class="sh-list">${html || `<div class="empty">${empty}</div>`}</div>
+    </div>`;
+}
+
 // ----- Settings -----
 
 function settingsPage(lead = "") {
@@ -2770,6 +3086,10 @@ function settingsPage(lead = "") {
         ${isMobile() ? "" : field("Call-ins & reprimands", seg(STORE.layout, layout, [["tabs", "Tabs"], ["sideBySide", "Side by side"], ["adaptive", "Adaptive"]]),
           "")}
         ${isMobile() ? "" : `<div class="note">Adaptive puts them side by side when the window is wide enough, and tabs otherwise.</div>`}
+      </div>
+      <div class="group"><h3>Shifts</h3>
+        ${field("Keep a list of my shifts", `<input type="checkbox" data-setting-bool="shiftsEnabled" ${s.shiftsEnabled ? "checked" : ""}>`, "Optional")}
+        <div class="note">Add your shifts as you get them ${isMobile() ? "in the Calendar" : "on a Shifts page"}. When you call out, pick the shift from a list instead of typing its times. Turning this off just hides them.</div>
       </div>
       <div class="group"><h3>Reminders</h3>
         ${field("CastLife notice", `<span>${num("dropOffWarningDays")} days</span>`, "Shown for this long after a point drops off")}
@@ -2879,6 +3199,34 @@ document.addEventListener("click", (ev) => {
     case "today-close": ui.asOverride = null; closeOverlay(); render(); break;
     case "m-page": if (t.dataset.page === "leaves") ui.leaveView = null; ui.mpage = t.dataset.page; closeOverlay(); render(); document.getElementById("m-page")?.scrollTo(0, 0); break;
     case "m-add": showAddSheet(); break;
+    case "shift-new": closeOverlay(); openShiftEditor(newShift(t.dataset.date)); break;
+    case "shift-edit": { const sh = shiftById(t.dataset.id); if (sh) { closeOverlay(); openShiftEditor(sh); } break; }
+    case "shift-tab": ui.shiftTab = t.dataset.tab; render(); break;
+    case "shift-save": saveShift(!!t.dataset.next); break;
+    case "shift-bulk": closeOverlay(); openBulkShifts(); break;
+    case "shift-bulk-save": saveBulkShifts(); break;
+    case "shift-bulk-row": {
+      // A new row (up to BULK_MAX), dated the day after the latest row; its times are left to type.
+      const rows = overlay.rows;
+      if (rows.length >= BULK_MAX) break;
+      const latest = rows.reduce((m, r) => (r.date ? Math.max(m, Day.parse(r.date)) : m), asOf() - 1);
+      rows.push({ date: Day.iso(latest + 1) });
+      renderBulkShifts();
+      const row = document.querySelector(`[data-bulk-row="${rows.length - 1}"]`);
+      row?.scrollIntoView({ block: "nearest" });
+      row?.querySelector('[data-k="start"]')?.focus();
+      break;
+    }
+    case "shift-bulk-remove": overlay.rows.splice(Number(t.dataset.i), 1); renderBulkShifts(); break;
+    case "shift-callout": { const sh = shiftById(t.dataset.id) ?? overlay?.shift; if (sh) callOutOfShift(sh); break; }
+    case "shift-entry": { const e = data.entries.find((x) => x.id === t.dataset.id); if (e) { closeOverlay(); openEntryEditor(e); } break; }
+    case "shift-delete": {
+      const sh = shiftById(t.dataset.id);
+      if (!sh) break;
+      ask(`${shiftLabel(sh)} will be removed from your shifts. Any call-in from it stays as it is.`, { title: "Delete Shift?", okLabel: "Delete", danger: true })
+        .then((ok) => { if (ok) { data.shifts = data.shifts.filter((x) => x.id !== sh.id); closeOverlay(); save(); } });
+      break;
+    }
     case "m-add-step": showAddSheet(t.dataset.step); break;
     case "m-new":
       closeOverlay();
@@ -3041,6 +3389,21 @@ document.addEventListener("click", (ev) => {
     case "cal-nav": ui.calMonth = Day.addMonths(ui.calMonth ?? monthStart(asOf()), Number(t.dataset.delta)); render(); break;
     case "cal-today": ui.calMonth = monthStart(Day.today()); ui.calSelected = Day.today(); render(); break;
     case "reload": load().then(() => { render(); startAutosave(); }); break;
+    case "foot-sync": {
+      // The footer's arrows and "Last saved": reload from disk, then sync with paired devices (if any), without a trip to Settings.
+      if (t.classList.contains("busy")) break;
+      t.classList.add("busy");
+      const paired = S.paired() && S.config()?.devices.length;
+      load().then(async () => {
+        render(); startAutosave();
+        if (!paired) return;
+        document.querySelector(".foot-sync")?.classList.add("busy");
+        syncToastWanted = true;
+        const r = await S.syncNow();
+        if (!r.synced) { syncToastWanted = false; const err = S.status().error; if (err) toast("circle-alert", esc(err)); }
+      }).finally(() => document.querySelector(".foot-sync")?.classList.remove("busy"));
+      break;
+    }
     case "set-sort": ui.newestFirst = t.dataset.value === "new"; closeOverlay(); render(); break;
     case "more-menu": {
       const item = (on, label, attrs) => `<button ${attrs}><span class="check">${on ? "✓" : ""}</span>${label}</button>`;
@@ -3189,6 +3552,39 @@ document.addEventListener("contextmenu", (ev) => {
 document.addEventListener("change", (ev) => {
   const el = ev.target;
   if (el.dataset.bind === "asOf") { if (el.value) { const d = Day.parse(el.value); ui.asOverride = d === Day.today() ? null : d; render(); } return; }
+  if (el.dataset.settingBool) {
+    const k = el.dataset.settingBool;
+    data.settings[k] = el.checked;
+    if (k === "shiftsEnabled" && el.checked && env.demo && !data.shifts.length) data.shifts = demoShifts();
+    save();
+    return;
+  }
+  if (overlay?.kind === "shiftBulk" && el.dataset.bulkI !== undefined) {
+    const r = overlay.rows[Number(el.dataset.bulkI)], k = el.dataset.k;
+    if (k === "start" || k === "end") {
+      const t = parseTime(el.value);
+      el.classList.toggle("invalid", t === null);
+      el.title = t === null ? "Couldn't read this time. Try 7:00 AM, 7am or 15:30." : "";
+      if (t === null) return;
+      el.value = fmtTime(t);
+      if (t) r[k] = t; else delete r[k];
+    } else r[k] = el.value;
+    updateBulkSummary();
+    return;
+  }
+  if (overlay?.kind === "shift" && (el.dataset.sh || el.dataset.shTime)) {
+    const sh = overlay.shift;
+    if (el.dataset.shTime) {
+      const t = parseTime(el.value);
+      el.classList.toggle("invalid", t === null);
+      el.title = t === null ? "Couldn't read this time. Try 7:00 AM, 7am or 15:30." : "";
+      if (t === null) return;
+      el.value = fmtTime(t);
+      if (t) sh[el.dataset.shTime] = t; else delete sh[el.dataset.shTime];
+    } else if (el.dataset.sh === "note") { if (el.value.trim()) sh.note = el.value.trim(); else delete sh.note; }
+    else sh[el.dataset.sh] = el.value;
+    return;
+  }
   if (el.dataset.setting) {
     let v = Number(el.value);
     if (Number.isNaN(v)) return;
@@ -3254,6 +3650,24 @@ document.addEventListener("change", (ev) => {
   if (!key || !overlay) return;
   if (overlay.kind === "entry") {
     const e = overlay.entry;
+    if (key === "shiftPick") {
+      const sh = shiftById(el.value);
+      delete e.shiftId;
+      overlay.shiftOther = el.value === "other";
+      if (sh) {
+        e.shiftId = sh.id; e.date = sh.date;
+        if (sh.start) e.shiftStart = sh.start; else delete e.shiftStart;
+        if (sh.end) e.shiftEnd = sh.end; else delete e.shiftEnd;
+      } else if (!el.value) { delete e.shiftStart; delete e.shiftEnd; }
+      renderEntryEditor();
+      return;
+    }
+    if (key === "date" && shiftsOn()) {
+      e.date = el.value;
+      // A shift picked for another day no longer applies; pick this day's shift if there's just one.
+      if (e.shiftId && shiftById(e.shiftId)?.date !== e.date) { delete e.shiftId; delete e.shiftStart; delete e.shiftEnd; }
+      if (!e.shiftId && !overlay.shiftOther) autoPickShift(e);
+    }
     if (key === "nullified") {
       if (el.checked) { e.nullified = true; e.pointsOverride = 0; }
       else { delete e.nullified; delete e.nullifiedReason; e.pointsOverride = null; }
@@ -3508,4 +3922,34 @@ document.addEventListener("click", (e) => {
   const tip = e.target.closest?.(".info-tip");
   document.querySelectorAll(".info-tip.open").forEach((t) => t !== tip && t.classList.remove("open"));
   if (tip) tip.classList.toggle("open");
+});
+
+/* Column resizing (desktop tables): drag a header edge; widths update live, then save and re-render. */
+document.addEventListener("pointerdown", (e) => {
+  const h = e.target.closest?.(".col-rs");
+  if (!h || e.button !== 0) return;
+  e.preventDefault(); e.stopPropagation();
+  const k = h.dataset.tbl, col = COLS[k].find((c) => c.id === h.dataset.col);
+  const x0 = e.clientX, w0 = col.w;
+  h.setPointerCapture(e.pointerId);
+  document.body.classList.add("col-resizing");
+  const apply = () => {
+    document.querySelectorAll(`.ctable[data-tbl="${k}"]`).forEach((t) => {
+      t.style.minWidth = `${tableWidth(COLS[k])}px`;
+      t.querySelectorAll(`[data-col="${col.id}"]:not(.col-rs)`).forEach((c) => { c.style.width = `${col.w}px`; });
+    });
+  };
+  const move = (m) => { col.w = Math.max(COL_MIN, Math.round(w0 + m.clientX - x0)); apply(); };
+  const up = () => {
+    h.removeEventListener("pointermove", move); h.removeEventListener("pointerup", up); h.removeEventListener("pointercancel", up);
+    document.body.classList.remove("col-resizing");
+    saveColW(k); render();
+  };
+  h.addEventListener("pointermove", move); h.addEventListener("pointerup", up); h.addEventListener("pointercancel", up);
+});
+document.addEventListener("dblclick", (e) => {
+  const h = e.target.closest?.(".col-rs");
+  if (!h) return;
+  const k = h.dataset.tbl, col = COLS[k].find((c) => c.id === h.dataset.col);
+  col.w = col.def; saveColW(k); render();
 });

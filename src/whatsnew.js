@@ -8,6 +8,23 @@
 
 export const NOTES = [
   {
+    version: "2.5.0",
+    features: [
+      {
+        icon: "calendar-clock", color: "teal", title: "Your Shifts (Optional)",
+        text: "Turn on Settings → Shifts to keep a list of your shifts as you get them. On the computer they get their own Shifts page (add one at a time, or up to two weeks at once with Add Several); on the phone they live in the Calendar. When you call out, pick the shift from a list instead of typing its times, or choose Other to type them in. Any shift can also be called out of straight from the shift itself.",
+      },
+      {
+        icon: "columns-3", color: "blue", title: "Notes and Resizable Columns",
+        text: "The Call-ins table has a Notes column, including why a point was nullified. On the computer, drag the edge of any column header in the Call-ins or Reprimands table to resize it; double-click the edge to put it back.",
+      },
+    ],
+    also: [
+      "Click the arrows or \"Last saved\" at the bottom right to sync right away, without going to Settings.",
+      "Fixed a thin line in the header artwork, including in What's New.",
+    ],
+  },
+  {
     version: "2.4.0",
     features: [
       {

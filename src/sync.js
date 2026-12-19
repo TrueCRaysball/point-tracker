@@ -30,7 +30,7 @@ export const status = () => ({ ...state, online: !!peer && !peer.disconnected &&
 
 // ---------- Merge (pure) ----------
 
-const COLLECTIONS = ["entries", "reprimands", "leaves"];
+const COLLECTIONS = ["entries", "reprimands", "leaves", "shifts"];
 const later = (a, b) => ((a ?? "") > (b ?? "") ? a : b);
 /** The newer of two versions of a record; ties are settled the same way on both devices. */
 function newer(a, b) {
