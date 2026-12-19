@@ -8,6 +8,13 @@
 
 export const NOTES = [
   {
+    version: "2.5.1",
+    also: [
+      "An ongoing leave with an expected return date now shows in the Calendar all the way to that date, not just up to today.",
+      "On the computer, shifts are added from the Shifts page; the Calendar no longer has its own Add Shift button.",
+    ],
+  },
+  {
     version: "2.5.0",
     features: [
       {

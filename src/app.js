@@ -2135,13 +2135,15 @@ function calendarItems(ev) {
 
 /**
  * Days covered by medical leave, like an all-day event: from the start date through the day before
- * the first shift back (ongoing leaves run through today, or the viewed date if later).
+ * the first shift back. An ongoing leave runs through the day before its expected return when there is one
+ * (so the whole leave shows, past today), and otherwise through today, or the viewed date if later.
  */
 function leaveDays(asOfDay) {
   const map = new Map();
   for (const l of data.leaves ?? []) {
     const s = Day.parse(l.startDate);
-    const e = l.returnDate ? Day.parse(l.returnDate) - 1 : Math.max(Day.today(), asOfDay);
+    const e = l.returnDate ? Day.parse(l.returnDate) - 1
+      : Math.max(Day.today(), asOfDay, l.expectedReturn ? Day.parse(l.expectedReturn) - 1 : -Infinity);
     for (let d = s; d <= e && d - s < 800; d++) {
       if (!map.has(d)) map.set(d, []);
       map.get(d).push({ leave: l, start: d === s, end: d === e, day: d - s + 1, ongoing: !l.returnDate });
@@ -2213,7 +2215,6 @@ function calendarPage(ev) {
         <button class="date" data-action="cal-today">Today</button>
         <button class="arrow" data-action="cal-nav" data-delta="1" title="Next month">${icon("chevron-right")}</button>
       </div>
-      ${shiftsOn() ? `<button class="btn-subtle" data-action="shift-new" data-date="${Day.iso(ui.calSelected ?? Math.max(asOf(), first))}">${icon("calendar-clock")} Add Shift</button>` : ""}
       ${addEntryBtn()}
     </div>
     <div class="cal-legend muted">
