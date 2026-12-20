@@ -111,6 +111,19 @@ export function run(entries, s, through = null) {
     const date = Day.parse(e.date);
     if (through !== null && date > through) break;
     const ev = { basePoints: 0, points: 0, stringNumber: null, stringPosition: null, medicalLeave: false };
+    // A nullified call-in stays on the record but is treated as if it never happened: it scores
+    // nothing, starts or continues no sick string, counts as no occurrence and breaks no string.
+    // basePoints still says what the rules would have given it, for the struck-through number.
+    if (e.nullified) {
+      if (e.type === "callSick") {
+        const continues = e.stringMode === "forceNew" ? false : e.stringMode === "forceContinue" ? st.lastSick !== null
+          : st.active && st.lastSick !== null && date - st.lastSick <= s.sickStringGapDays;
+        ev.basePoints = continues ? 0 : s.sickPoints;
+      } else if (e.type === "callPersonal") ev.basePoints = s.personalPoints;
+      else if (e.type === "other") ev.basePoints = e.otherPoints ?? 0;
+      out.set(e.id, ev);
+      continue;
+    }
     switch (e.type) {
       case "callSick": {
         let continues;
@@ -139,9 +152,8 @@ export function run(entries, s, through = null) {
       default:
         st.active = false;
     }
-    // A nullified point stays on the record but counts for nothing. (It also saves pointsOverride: 0,
-    // so a copy of the app from before this existed counts it as zero too.)
-    ev.points = e.nullified ? 0 : e.pointsOverride ?? ev.basePoints;
+    // (A nullified entry also saves pointsOverride: 0, so older copies of the app count it as zero.)
+    ev.points = e.pointsOverride ?? ev.basePoints;
     out.set(e.id, ev);
   }
   return { evals: out, string: st };

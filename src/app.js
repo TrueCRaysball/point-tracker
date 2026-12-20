@@ -20,6 +20,8 @@ const webKey = () => (env.demo ? "data-demo" : "data");
 const IS_MAC = /Mac/i.test(navigator.userAgent);
 const CASTLIFE_URL = "http://castlife.disney.com";
 const ui = {
+  selecting: false, // picking call-ins for a bulk action (••• → Select Call-ins)
+  sel: new Set(), // IDs of the call-ins picked
   page: "overview", // overview | calendar | settings
   expanded: null, // "entries" or "reprimands": that table shown large in a pop-up
   calMonth: null, // first day (Day number) of the month shown on the Calendar page
@@ -63,6 +65,7 @@ async function load() {
   data.deleted ??= {};
   normalizeLeaves();
   takeSnapshot();
+  recordHistory({ reset: true });
 }
 /** Sample data for the demo, unpacking any bundled documents into attachment storage. */
 async function loadSample() {
@@ -88,7 +91,10 @@ function persist({ fromSync = false } = {}) {
   if (tauri) tauri.core.invoke("save_data", { json }).catch((err) => alert(`Couldn't save: ${err}`));
   else WS.setData(webKey(), json).catch((err) => alert(`Couldn't save: ${err}`));
   if (changedHere && !fromSync) S.changed();
+  recordHistory({ reset: fromSync || resetHistoryNext });
+  resetHistoryNext = false;
 }
+let resetHistoryNext = false;
 
 // ---------- Change tracking (for Nearby Sync) ----------
 // Every record gets a "mod" time when it changes, and deleted records are remembered in data.deleted,
@@ -123,6 +129,107 @@ function trackChanges() {
 function save() {
   persist();
   render();
+}
+
+// ---------- Undo / Redo ----------
+// Every save that changes your records or settings is remembered (up to UNDO_MAX) as the state before
+// and after, so ⌘Z / Ctrl+Z can put it back and ⌘⇧Z / Ctrl+Y / Ctrl+Shift+Z can do it again.
+// Changes that arrive by sync, and importing a backup, start the history over.
+const UNDO_MAX = 50;
+const undoStack = [], redoStack = [];
+let lastState = null, restoringHistory = false;
+const historyState = () => JSON.stringify({ ...Object.fromEntries(SYNCED.map((c) => [c, data[c] ?? []])), settings: data.settings, confirmations: data.confirmations });
+const stateFiles = (st) => { const d = JSON.parse(st); return referencedFiles({ entries: d.entries ?? [], reprimands: d.reprimands ?? [], leaves: d.leaves ?? [] }); };
+const KIND_NAME = { entries: ["call-in", "call-ins"], reprimands: ["reprimand", "reprimands"], leaves: ["leave", "leaves"], shifts: ["shift", "shifts"] };
+const recordDate = (c, x) => x[{ entries: "date", reprimands: "signedDate", leaves: "startDate", shifts: "date" }[c]];
+/** A short description of what changed between two saved states, e.g. "Deleted the call-in on Oct 26, 2026". */
+function describeChange(beforeSt, afterSt) {
+  const b = JSON.parse(beforeSt), a = JSON.parse(afterSt), parts = [];
+  let single = null;
+  for (const c of SYNCED) {
+    const bm = new Map((b[c] ?? []).map((x) => [x.id, x])), am = new Map((a[c] ?? []).map((x) => [x.id, x]));
+    const added = [...am.keys()].filter((id) => !bm.has(id)).map((id) => am.get(id));
+    const removed = [...bm.keys()].filter((id) => !am.has(id)).map((id) => bm.get(id));
+    const changed = [...am.keys()].filter((id) => bm.has(id) && recordKey(bm.get(id)) !== recordKey(am.get(id))).map((id) => [bm.get(id), am.get(id)]);
+    const [one, many] = KIND_NAME[c], n = (k) => (k === 1 ? `1 ${one}` : `${k} ${many}`);
+    const on = (x) => (recordDate(c, x) ? ` on ${Day.short(Day.parse(recordDate(c, x)))}` : "");
+    if (added.length) { parts.push(`Added ${n(added.length)}`); single = `Added the ${one}${on(added[0])}`; }
+    if (removed.length) { parts.push(`Deleted ${n(removed.length)}`); single = `Deleted the ${one}${on(removed[0])}`; }
+    if (changed.length) {
+      const nul = changed.filter(([x, y]) => !!x.nullified !== !!y.nullified);
+      const verb = c === "entries" && nul.length === changed.length
+        ? (nul.every(([, y]) => y.nullified) ? "Nullified" : nul.every(([, y]) => !y.nullified) ? "Un-nullified" : "Changed") : "Changed";
+      if (verb === "Un-nullified") {
+        parts.push(`Gave back the points for ${n(changed.length)}`);
+        single = `Gave back the point for the ${one}${on(changed[0][1])}`;
+      } else {
+        parts.push(`${verb} ${n(changed.length)}`);
+        single = `${verb} the ${one}${on(changed[0][1])}`;
+      }
+    }
+  }
+  if (JSON.stringify(b.settings) !== JSON.stringify(a.settings)) { parts.push("Changed settings"); single = "Changed settings"; }
+  if (!parts.length && JSON.stringify(b.confirmations) !== JSON.stringify(a.confirmations)) return "Confirmed a notice";
+  if (!parts.length) return "Your last change";
+  if (parts.length === 1 && / 1 [a-z-]+$/.test(parts[0])) return single;
+  return parts.join(", ").replace(/, (?!.*, )/, " and ").replace(/ and (\w)/, (m, ch) => ` and ${ch.toLowerCase()}`)
+    .replace(/, (\w)/g, (m, ch) => `, ${ch.toLowerCase()}`);
+}
+/** Called on every save: remembers what changed, unless it was an undo/redo or came from elsewhere. */
+function recordHistory({ reset = false } = {}) {
+  const cur = historyState();
+  if (reset || lastState === null) { undoStack.length = redoStack.length = 0; }
+  else if (!restoringHistory && cur !== lastState) {
+    undoStack.push({ before: lastState, after: cur, label: describeChange(lastState, cur),
+      files: new Set([...stateFiles(lastState), ...stateFiles(cur)]) });
+    if (undoStack.length > UNDO_MAX) undoStack.shift();
+    redoStack.length = 0;
+    if (isMobile()) { const label = undoStack.at(-1).label; setTimeout(() => offerUndo(label), 0); }
+  }
+  lastState = cur;
+  flushFileDeletes();
+}
+/** Puts a saved state back. */
+function applyHistoryState(st) {
+  const d = JSON.parse(st), now = stamp();
+  for (const c of SYNCED) data[c] = d[c] ?? [];
+  data.settings = d.settings;
+  if (d.confirmations) data.confirmations = d.confirmations;
+  ui.selecting = false; ui.sel.clear();
+  // Records brought back after a delete: forget the deletion so sync doesn't remove them again.
+  for (const c of SYNCED) for (const x of data[c]) if (data.deleted?.[x.id]) { delete data.deleted[x.id]; x.mod = now; }
+  restoringHistory = true;
+  try { persist(); } finally { restoringHistory = false; }
+  render();
+  startAutosave();
+}
+function undoRedo(redo) {
+  const stack = redo ? redoStack : undoStack;
+  const step = stack.at(-1);
+  if (!step) { toast(redo ? "redo-2" : "undo-2", redo ? "Nothing to redo" : "Nothing to undo"); return; }
+  stack.pop();
+  (redo ? undoStack : redoStack).push(step);
+  applyHistoryState(redo ? step.after : step.before);
+  toast(redo ? "redo-2" : "undo-2", `${redo ? "Redid" : "Undid"}: ${esc(step.label)}`,
+    isMobile() ? (redo ? { label: "Undo", action: "toast-undo" } : { label: "Redo", action: "toast-redo" }) : null);
+}
+
+// Files of deleted records (or removed attachments) are kept while an undo could still bring them back,
+// and removed once nothing in the history uses them. The list is kept on this device across restarts.
+const PENDING_DELETES = "pendingFileDeletes";
+const pendingDeletes = new Set((() => { try { return JSON.parse(pref(PENDING_DELETES, "[]")); } catch { return []; } })());
+function flushFileDeletes() {
+  if (!pendingDeletes.size || !data) return;
+  const keep = new Set(referencedFiles(data));
+  for (const st of [...undoStack, ...redoStack]) for (const f of st.files) keep.add(f);
+  for (const file of [...pendingDeletes]) {
+    if (keep.has(file)) continue;
+    if (tauri) tauri.core.invoke("delete_attachment", { file }).catch(() => {});
+    else WS.deleteFile(file).catch(() => {});
+    thumbCache.delete(file);
+    pendingDeletes.delete(file);
+  }
+  setPref(PENDING_DELETES, JSON.stringify([...pendingDeletes]));
 }
 
 // ---------- Attachments ----------
@@ -174,12 +281,11 @@ async function hydrateThumbs(root = document) {
   lucide.createIcons();
 }
 
+/** Marks files for removal; they go once no record and no undo step uses them (see flushFileDeletes). */
 function deleteFiles(files) {
-  for (const file of files) {
-    if (tauri) tauri.core.invoke("delete_attachment", { file }).catch(() => {});
-    else WS.deleteFile(file).catch(() => {});
-    thumbCache.delete(file);
-  }
+  for (const file of files) pendingDeletes.add(file);
+  setPref(PENDING_DELETES, JSON.stringify([...pendingDeletes]));
+  flushFileDeletes();
 }
 
 const findAttachment = (file) => [...data.entries, ...data.reprimands, ...(data.leaves ?? [])].flatMap((x) => x.attachments ?? []).find((a) => a.file === file);
@@ -666,6 +772,7 @@ async function finishImport(imported) {
   }
   delete imported.attachmentFiles;
   data = imported;
+  resetHistoryNext = true;
   // Backups from any earlier version: fill in whatever they don't have yet.
   data.settings = { ...E.defaultSettings(), ...(data.settings ?? {}) };
   data.entries ??= [];
@@ -754,15 +861,37 @@ function syncToast(r) {
 }
 
 /** A short message at the bottom of the screen that goes away on its own. html is already escaped. */
-function toast(iconName, html) {
+let toastTimers = [], lastToastAt = 0;
+/** A short message at the bottom of the window. `action` adds a button: { label, action } (a data-action). */
+function toast(iconName, html, action = null) {
   document.getElementById("sync-toast")?.remove();
   const n = Object.assign(document.createElement("div"), { id: "sync-toast", className: "sync-toast" });
   n.innerHTML = `${icon(iconName)}<span>${html}</span>`;
   document.body.append(n);
   lucide.createIcons();
-  setTimeout(() => n.classList.add("hide"), 3200);
-  setTimeout(() => n.remove(), 3700);
+  lastToastAt = Date.now();
+  if (action) addToastAction(action); else hideToastIn(3200);
 }
+function hideToastIn(ms) {
+  const n = document.getElementById("sync-toast");
+  toastTimers.forEach(clearTimeout);
+  toastTimers = n ? [setTimeout(() => n.classList.add("hide"), ms), setTimeout(() => n.remove(), ms + 500)] : [];
+}
+function addToastAction({ label, action }) {
+  const n = document.getElementById("sync-toast");
+  if (!n) return;
+  n.querySelector(".toast-act")?.remove();
+  n.insertAdjacentHTML("beforeend", `<button class="toast-act" data-action="${action}">${label}</button>`);
+  hideToastIn(5000);
+}
+/** Phone and tablet (no keyboard shortcuts): after a change, offer Undo on the toast, adding it to one already showing. */
+function offerUndo(label) {
+  const undo = { label: "Undo", action: "toast-undo" };
+  if (document.getElementById("sync-toast") && Date.now() - lastToastAt < 150) addToastAction(undo);
+  else toast("check", esc(label), undo);
+}
+/** "⌘Z to undo" on the computer; nothing on the phone, where the toast has an Undo button instead. */
+const undoHint = () => (isMobile() ? "" : ` · ${IS_MAC ? "⌘Z" : "Ctrl+Z"} to undo`);
 
 function ago(iso) {
   if (!iso) return "Not synced yet";
@@ -1280,7 +1409,7 @@ const pageHead = (ic, color, title, sub, actions = "") => `
 function callinsPage(ev) {
   const longest = ev.windows.at(-1), days = longest?.rule.days ?? 365, since = longest?.since ?? ev.asOf - 364;
   const inWindow = ev.entries.filter((e) => { const d = Day.parse(e.date); return d >= since && d <= ev.asOf; });
-  const calls = inWindow.filter((e) => e.type === "callSick" || e.type === "callPersonal");
+  const calls = inWindow.filter((e) => (e.type === "callSick" || e.type === "callPersonal") && !e.nullified);
   const occurrences = calls.filter((e) => e.type === "callPersonal" || ev.evals.get(e.id)?.stringPosition === 1).length;
   const sick = calls.filter((e) => e.type === "callSick").length;
   const pts = longest ? longest.eligible + longest.neutralized : 0;
@@ -1394,7 +1523,7 @@ function reprimandHero(ev) {
   const totalPts = longest ? longest.eligible + longest.neutralized : 0;
   const ptsTile = tile("layers", "amber", E.fmtPts(totalPts), "Total points", longest ? `In the last ${longest.rule.days} days` : "");
   // 3. Days since the last call-in.
-  const lastCall = ev.entries.filter((e) => (e.type === "callSick" || e.type === "callPersonal") && Day.parse(e.date) <= ev.asOf).at(-1);
+  const lastCall = ev.entries.filter((e) => (e.type === "callSick" || e.type === "callPersonal") && !e.nullified && Day.parse(e.date) <= ev.asOf).at(-1);
   const since = lastCall ? ev.asOf - Day.parse(lastCall.date) : null;
   const callTile = lastCall
     ? tile("calendar-check", "blue", since === 0 ? "Today" : String(since), since === 0 ? "Last call-in" : since === 1 ? "Day since last call-in" : "Days since last call-in", Day.short(Day.parse(lastCall.date)))
@@ -2044,9 +2173,61 @@ function filteredEntries(ev) {
   return { rows, empty };
 }
 
+/** Asks for one reason, then nullifies the given call-ins (the picked ones, or one from the right-click menu). */
+function openBulkNullify(ids = null) {
+  const fromSelection = !ids;
+  ids = new Set(ids ?? ui.sel);
+  const picked = data.entries.filter((e) => ids.has(e.id) && nullifiable(e));
+  const already = picked.filter((e) => e.nullified).length;
+  overlay = { kind: "bulk-nullify", ids, fromSelection };
+  showDialog(`
+    <div class="form">
+      <h2>${fromSelection ? "Mark as Nullified" : "Nullify Point"}</h2>
+      <div class="group">
+        <div class="field"><span>Reason (optional)</span><input data-bulk-reason placeholder="e.g. Excused by manager"></div>
+        <div class="note" style="padding-top:8px">${picked.length === 1 ? "This call-in stays" : `These ${picked.length} call-ins stay`} in the Call-ins table but count for nothing: no points, no occurrences, and no effect on sick strings.${already ? ` ${already === picked.length ? (already === 1 ? "It's" : "They're all") : `${already} of them are`} already nullified; ${already === 1 ? "its" : "their"} reason will be replaced only if you type one.` : ""}</div>
+      </div>
+    </div>
+    <div class="dialog-actions"><span class="spacer"></span>
+      <button class="btn-subtle" data-action="close">Cancel</button>
+      <button class="btn-primary" data-action="sel-bulk-apply">Nullify ${picked.length === 1 ? "Call-in" : `${picked.length} Call-ins`}</button>
+    </div>`);
+  const input = document.querySelector("[data-bulk-reason]");
+  input?.focus();
+  input?.addEventListener("keydown", (e) => { if (e.key === "Enter") applyBulkNullify(); });
+}
+function applyBulkNullify() {
+  const reason = document.querySelector("[data-bulk-reason]")?.value.trim() ?? "";
+  const { ids, fromSelection } = overlay;
+  const picked = data.entries.filter((e) => ids.has(e.id) && nullifiable(e));
+  for (const e of picked) {
+    e.nullified = true; e.pointsOverride = 0;
+    if (reason) e.nullifiedReason = reason;
+  }
+  if (fromSelection) { ui.selecting = false; ui.sel.clear(); }
+  closeOverlay();
+  save();
+  toast("check", `${picked.length === 1 ? "Point" : `${picked.length} call-ins`} nullified${undoHint()}`);
+}
+
+/** Call-ins that can be nullified (the ones that could carry a point). */
+const nullifiable = (e) => !!e && !E.HIDDEN_TYPES.has(e.type);
+/** The bar shown above the call-ins while picking some for a bulk action. */
+function selBar() {
+  if (!ui.selecting) return "";
+  const n = ui.sel.size;
+  return `<div class="sel-bar">${icon("list-checks")}<span>${n ? `<b>${n}</b> selected` : `${isMobile() ? "Tap" : "Click"} call-ins to select them`}</span>
+    <span class="spacer"></span>
+    ${n ? `<button class="btn-subtle small" data-action="sel-nullify">Mark as Nullified</button>` : ""}
+    <button class="btn-primary small" data-action="sel-end">Done</button></div>`;
+}
+const selCheck = (e) => (ui.selecting && nullifiable(e)
+  ? `<span class="sel-box ${ui.sel.has(e.id) ? "on" : ""}">${ui.sel.has(e.id) ? icon("check") : ""}</span>` : "");
+const selClass = (e) => (ui.selecting ? (nullifiable(e) ? `selectable ${ui.sel.has(e.id) ? "picked" : ""}` : "unpickable") : "");
+
 function entriesTable(ev) {
   const { rows, empty } = filteredEntries(ev);
-  return `
+  return `${selBar()}
     <div class="ctable" data-tbl="EC" style="min-width:${tableWidth(EC)}px;display:flex;flex-direction:column;flex:1;min-height:0">
       <div class="thead">${headCells(EC, { date: `<button data-action="sort">Date ${icon(ui.newestFirst ? "chevron-down" : "chevron-up")}</button>` })}</div>
       ${rows.length ? `<div class="tbody">${rows.map((e) => entryRow(e, ev)).join("")}</div>` : `<div class="empty">${empty}</div>`}
@@ -2060,8 +2241,8 @@ function entryRow(e, ev) {
     ? E.sortedRules(ev.settings).map((r) => chip(r, ev.positions.get(e.id)?.[r.id])).join("") : "";
   const w = Object.fromEntries(EC.map((c) => [c.id, c.w])), notes = entryNotes(e);
   return `
-  <div class="trow ${d > ev.asOf ? "future" : ""}" data-row="entry" data-id="${e.id}">
-    <div class="cell" data-col="date" style="width:${w.date}px">${Day.short(d)}</div>
+  <div class="trow ${d > ev.asOf ? "future" : ""} ${selClass(e)}" data-row="entry" data-id="${e.id}">
+    <div class="cell" data-col="date" style="width:${w.date}px">${selCheck(e)}${Day.short(d)}</div>
     <div class="cell typecell" data-col="type" style="width:${w.type}px">${icon(TYPE_ICON[e.type])}<span class="cell">${esc(E.displayType(e))}</span></div>
     <div class="cell center tnum ${used || e.nullified ? "muted" : ""}" data-col="points" style="width:${w.points}px;${used ? "text-decoration:line-through" : ""}">${e.nullified ? nullifiedPts(e, x) : p === 0 ? "–" : E.fmtPts(p)}</div>
     <div class="cell center tnum ${x?.stringNumber ? "" : "muted"}" data-col="occ" style="width:${w.occ}px">${x?.stringNumber ?? "—"}</div>
@@ -2349,6 +2530,7 @@ function mCallins(ev) {
   const { rows, empty } = filteredEntries(ev);
   return `
     <div class="m-section-head"><h2 class="page-title">Call-ins</h2><span class="spacer"></span>${filterBtn()}${moreBtn()}</div>
+    ${selBar()}
     ${rows.length ? `<div class="m-list">${rows.map((e) => mEntryCard(e, ev)).join("")}</div>` : `<div class="m-empty">${empty}</div>`}`;
 }
 
@@ -2358,8 +2540,8 @@ function mEntryCard(e, ev) {
   const chips = p > 0 && !used && d <= ev.asOf
     ? E.sortedRules(ev.settings).map((r) => chip(r, ev.positions.get(e.id)?.[r.id])).join("") : "";
   return `
-    <button class="m-row ${d > ev.asOf ? "future" : ""}" data-row="entry" data-id="${e.id}">
-      <div class="m-row-top"><span class="m-type">${icon(TYPE_ICON[e.type])} ${esc(E.displayType(e))}</span><span class="spacer"></span>
+    <button class="m-row ${d > ev.asOf ? "future" : ""} ${selClass(e)}" data-row="entry" data-id="${e.id}">
+      <div class="m-row-top">${selCheck(e)}<span class="m-type">${icon(TYPE_ICON[e.type])} ${esc(E.displayType(e))}</span><span class="spacer"></span>
         <span class="m-pts ${used ? "used" : ""} ${p > 0 ? "" : "zero"}">${e.nullified ? `Nullified ${nullifiedPts(e, x)}` : p > 0 ? pts(p) : "No point"}</span></div>
       <div class="m-row-sub">${Day.long(d)}${x?.stringNumber ? ` · Occurrence ${x.stringNumber}` : ""}</div>
       ${details !== "—" ? `<div class="m-row-sub ${x?.medicalLeave ? "red" : ""}">${esc(details)}</div>` : ""}
@@ -2575,7 +2757,12 @@ function showDialog(html, wide = false) {
 
 const line = (label, value, cls = "") => `<div class="line"><span>${label}</span><span class="${cls}">${value}</span></div>`;
 const noteBlock = (note) => `<div style="margin-top:12px"><div class="muted">Note</div><div style="user-select:text;white-space:pre-wrap" class="${note ? "" : "muted"}">${note ? esc(note) : "No note"}</div></div>`;
-const popActions = (kind, id) => `<div class="actions"><button class="btn-subtle btn-danger" data-action="delete" data-kind="${kind}" data-id="${id}">Delete…</button><button class="btn-primary" data-action="edit" data-kind="${kind}" data-id="${id}">Edit…</button></div>`;
+const popActions = (kind, id) => {
+  const e = kind === "entry" ? data.entries.find((x) => x.id === id) : null;
+  const nul = nullifiable(e) ? (e.nullified ? `<button class="btn-subtle" data-action="ctx-unnullify" data-id="${id}">Give Point Back</button>`
+    : `<button class="btn-subtle" data-action="ctx-nullify" data-id="${id}">Nullify…</button>`) : "";
+  return `<div class="actions"><button class="btn-subtle btn-danger" data-action="delete" data-kind="${kind}" data-id="${id}">Delete…</button>${nul}<button class="btn-primary" data-action="edit" data-kind="${kind}" data-id="${id}">Edit…</button></div>`;
+};
 
 function entryInfo(e) {
   const ev = E.evaluate(data, asOf());
@@ -3145,6 +3332,11 @@ document.addEventListener("click", (ev) => {
     return;
   }
   const row = ev.target.closest("[data-row]");
+  if (row && ui.selecting && row.dataset.row === "entry" && !ev.target.closest("[data-action]")) {
+    const id = row.dataset.id;
+    if (nullifiable(data.entries.find((x) => x.id === id))) { ui.sel.has(id) ? ui.sel.delete(id) : ui.sel.add(id); render(); }
+    return;
+  }
   if (row && !ev.target.closest("[data-action]")) {
     // Single click shows info; wait briefly so a double-click can open the editor instead.
     clearTimeout(clickTimer);
@@ -3411,8 +3603,48 @@ document.addEventListener("click", (ev) => {
       showPopover(`<h4>Sort</h4>
         ${item(ui.newestFirst, "Newest first", `data-action="set-sort" data-value="new"`)}
         ${item(!ui.newestFirst, "Oldest first", `data-action="set-sort" data-value="old"`)}
+        <hr><h4>Select</h4>
+        ${ui.selecting ? `
+          ${item(false, `Mark as Nullified${ui.sel.size ? ` (${ui.sel.size})` : ""}`, `data-action="sel-nullify" ${ui.sel.size ? "" : "disabled"}`)}
+          ${item(false, "Mark as Not Nullified", `data-action="sel-unnullify" ${[...ui.sel].some((id) => data.entries.find((x) => x.id === id)?.nullified) ? "" : "disabled"}`)}
+          ${item(false, "Select All Shown", `data-action="sel-all"`)}
+          ${item(false, "Done Selecting", `data-action="sel-end"`)}`
+        : item(false, "Select Call-ins", `data-action="sel-start"`)}
         ${tauri ? `<hr><h4>Backup</h4>${item(false, "Export Backup…", `data-action="export"`)}${item(false, "Import Backup…", `data-action="import"`)}` : ""}`,
         t, { side: "below", width: 220, menu: true });
+      break;
+    }
+    case "toast-undo": undoRedo(false); break;
+    case "toast-redo": undoRedo(true); break;
+    case "ctx-nullify": closeOverlay(); openBulkNullify([t.dataset.id]); break;
+    case "ctx-unnullify": {
+      const e = data.entries.find((x) => x.id === t.dataset.id);
+      closeOverlay();
+      if (!e) break;
+      delete e.nullified; delete e.nullifiedReason; e.pointsOverride = null;
+      save();
+      toast("check", `Point given back${undoHint()}`);
+      break;
+    }
+    case "sel-start": ui.selecting = true; ui.sel.clear(); closeOverlay(); render(); break;
+    case "sel-end": ui.selecting = false; ui.sel.clear(); closeOverlay(); render(); break;
+    case "sel-all":
+      for (const e of filteredEntries(E.evaluate(data, asOf())).rows) if (nullifiable(e)) ui.sel.add(e.id);
+      closeOverlay(); render(); break;
+    case "sel-nullify": if (ui.sel.size) openBulkNullify(); break;
+    case "sel-bulk-apply": applyBulkNullify(); break;
+    case "sel-unnullify": {
+      const picked = data.entries.filter((e) => ui.sel.has(e.id) && e.nullified);
+      closeOverlay();
+      if (!picked.length) break;
+      ask(`Give ${picked.length === 1 ? "this call-in its point" : `these ${picked.length} call-ins their points`} back? ${picked.length === 1 ? "It" : "They"} will count again like any other call-in.`,
+        { title: "Mark as Not Nullified?", okLabel: "Mark as Not Nullified" }).then((ok) => {
+        if (!ok) return;
+        for (const e of picked) { delete e.nullified; delete e.nullifiedReason; e.pointsOverride = null; }
+        ui.selecting = false; ui.sel.clear();
+        save();
+        toast("check", `${picked.length} call-in${picked.length === 1 ? "" : "s"} no longer nullified`);
+      });
       break;
     }
     case "expire-details": {
@@ -3534,6 +3766,7 @@ document.addEventListener("dblclick", (ev) => {
   }
   if (!row) return;
   clearTimeout(clickTimer);
+  if (ui.selecting && row.dataset.row === "entry") return;
   if (row.dataset.row === "entry") openEntryEditor(data.entries.find((e) => e.id === row.dataset.id));
   else openReprimandEditor(data.reprimands.find((r) => r.id === row.dataset.id));
 });
@@ -3542,8 +3775,12 @@ document.addEventListener("contextmenu", (ev) => {
   const row = ev.target.closest("[data-row]");
   if (!row) return;
   ev.preventDefault();
-  const kind = row.dataset.row;
+  const kind = row.dataset.row, entry = kind === "entry" ? data.entries.find((e) => e.id === row.dataset.id) : null;
+  const nullItem = nullifiable(entry)
+    ? (entry.nullified ? `<button data-action="ctx-unnullify" data-id="${entry.id}">Give Point Back</button>`
+      : `<button data-action="ctx-nullify" data-id="${entry.id}">Nullify Point…</button>`) : "";
   showPopover(`<button data-action="edit" data-kind="${kind}" data-id="${row.dataset.id}">Edit…</button>
+    ${nullItem}
     <button data-action="delete" data-kind="${kind}" data-id="${row.dataset.id}">Delete…</button>`,
     { x: ev.clientX, y: ev.clientY, getBoundingClientRect: () => ({}) }, { side: "point", width: 160, menu: true });
 });
@@ -3726,6 +3963,17 @@ document.addEventListener("keydown", (ev) => {
     if (V.closeViewer()) return;
     if (document.getElementById("overlay").innerHTML) closeOverlay();
     else if (ui.expanded) { ui.expanded = null; render(); }
+  }
+  // Undo / Redo. Text fields keep their own undo; nothing happens while a dialog is open.
+  if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && ["z", "y"].includes(ev.key.toLowerCase())) {
+    const el = document.activeElement;
+    if (el && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName))) return;
+    if (document.getElementById("overlay").innerHTML) return;
+    const k = ev.key.toLowerCase();
+    if (k === "y" && ev.metaKey && !ev.ctrlKey) return; // ⌘Y isn't redo on a Mac
+    ev.preventDefault();
+    undoRedo(k === "y" || ev.shiftKey);
+    return;
   }
   // In the app, the menu bar's File → Save handles ⌘S / Ctrl+S. This covers the browser preview.
   if (!tauri && (ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "s") {

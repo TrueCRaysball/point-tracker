@@ -8,6 +8,23 @@
 
 export const NOTES = [
   {
+    version: "2.6.0",
+    features: [
+      {
+        icon: "undo-2", color: "blue", title: "Undo and Redo",
+        text: "Changed your mind? Press ⌘Z (Ctrl+Z on Windows and Linux) to undo your last change to your call-ins, reprimands, leaves, shifts or settings, and ⇧⌘Z (Ctrl+Y) to redo it. On the phone, tap Undo on the message that appears after a change.",
+      },
+      {
+        icon: "list-checks", color: "purple", title: "Nullify Several at Once",
+        text: "Choose ••• → Select Call-ins, pick the ones you want, then ••• → Mark as Nullified. They can all share one reason. You can also nullify just one: right-click it on the computer, or tap it on the phone and choose Nullify.",
+      },
+    ],
+    also: [
+      "A nullified call-in stays in the Call-ins table but is otherwise treated as if it never happened: it isn't your last call-in, isn't counted in the Call-ins numbers, and doesn't start, continue or break a sick string.",
+      "The check mark in the reprimand ring on Home is upright again.",
+    ],
+  },
+  {
     version: "2.5.1",
     also: [
       "An ongoing leave with an expected return date now shows in the Calendar all the way to that date, not just up to today.",
